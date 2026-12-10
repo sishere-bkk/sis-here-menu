@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode, Component } from "react";
+import { useCallback, useEffect, useState, type ReactNode, Component } from "react";
 
 const CHANNEL_LABELS: Record<string, string> = {
   online_menu: "เมนูออนไลน์",
+  store: "หน้าร้าน",
   grab: "Grab",
   lineman: "LINE MAN",
 };
@@ -40,7 +41,22 @@ type Summary = {
   }[];
 };
 
-type DailySale = { date: string; label: string; total: number };
+type DailySale = { date: string; label: string; total: number; fee?: number };
+
+type IncomeMonthlyItem = {
+  month: string;
+  label: string;
+  incomeTotal: number;
+  feeTotal: number;
+  orderCount: number;
+};
+
+type ExpenseMonthlyItem = {
+  month: string;
+  label: string;
+  businessTotal: number;
+  personalTotal: number;
+};
 
 type Trends = {
   dailySales: DailySale[];
@@ -53,12 +69,12 @@ type Trends = {
   monthCompareDayCount: number;
   weekByChannel: Record<string, number>;
   monthByChannel: Record<string, number>;
-  // ค่าคอมมิชชั่นจากตารางกระทบยอด (Grab/LINE MAN) — ไว้นับรวมเป็นรายจ่ายในหน้าเปรียบเทียบ
   todayFee?: number;
   thisWeekFee?: number;
   lastWeekFee?: number;
   thisMonthFee?: number;
   lastMonthSamePeriodFee?: number;
+  monthlyHistory?: IncomeMonthlyItem[];
 };
 
 type TopItemsData = {
@@ -69,6 +85,7 @@ type TopItemsData = {
   monthDayCount: number;
   totalWeekQty: number;
   totalMonthQty: number;
+  availableMonths?: { value: string; label: string }[];
 };
 
 type ExpenseEntry = {
@@ -99,12 +116,18 @@ type ExpenseTrends = {
   monthCompareDayCount: number;
   weekByCategory: Record<string, number>;
   monthByCategory: Record<string, number>;
+  personalTodayTotal?: number;
+  personalThisWeekTotal?: number;
+  personalThisMonthTotal?: number;
+  personalLastMonthTotal?: number;
+  monthlyHistory?: ExpenseMonthlyItem[];
 };
 
 const ITEM_PIE_COLORS = ["#8B3A2B", "#E8792F", "#B85A1F", "#F2B705", "#3A2A18"];
 const OTHERS_COLOR = "#C9C2B4";
 const CHANNEL_COLORS: Record<string, string> = {
   online_menu: "#E8792F",
+  store: "#8B3A2B",
   grab: "#0F6B3D",
   lineman: "#16A34A",
 };
@@ -135,39 +158,59 @@ class DashboardErrorBoundary extends Component<{ children: ReactNode }, { error:
 }
 
 export default function DashboardTab() {
-  const [mainTab, setMainTab] = useState<"income" | "expense" | "compare">("income");
+  const [mainTab, setMainTab] = useState<"income" | "menu" | "expense" | "compare">("income");
+
+  const tabs: { id: "income" | "menu" | "expense" | "compare"; icon: string; label: string }[] = [
+    { id: "income", icon: "📈", label: "รายรับ" },
+    { id: "menu", icon: "🍽️", label: "เมนู" },
+    { id: "expense", icon: "📉", label: "รายจ่าย" },
+    { id: "compare", icon: "⚖️", label: "เปรียบเทียบ" },
+  ];
 
   return (
     <div>
-      <div className="mb-4 flex gap-1 rounded-2xl bg-forest/10 p-1">
-        <button
-          onClick={() => setMainTab("income")}
-          className={`flex-1 rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors sm:py-2.5 sm:text-sm ${
-            mainTab === "income" ? "bg-forest text-sand shadow-sm" : "text-forestDark/60"
-          }`}
-        >
-          📈 รายรับ
-        </button>
-        <button
-          onClick={() => setMainTab("expense")}
-          className={`flex-1 rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors sm:py-2.5 sm:text-sm ${
-            mainTab === "expense" ? "bg-forest text-sand shadow-sm" : "text-forestDark/60"
-          }`}
-        >
-          📉 รายจ่าย
-        </button>
-        <button
-          onClick={() => setMainTab("compare")}
-          className={`flex-1 rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors sm:py-2.5 sm:text-sm ${
-            mainTab === "compare" ? "bg-forest text-sand shadow-sm" : "text-forestDark/60"
-          }`}
-        >
-          ⚖️ เปรียบเทียบ
-        </button>
+      <div
+        className="bg-forest/10"
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(4, 1fr)",
+          gap: 4,
+          marginBottom: 16,
+          borderRadius: 16,
+          padding: 4,
+        }}
+      >
+        {tabs.map((t) => {
+          const active = mainTab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setMainTab(t.id)}
+              className={active ? "bg-forest text-sand shadow-sm" : "text-forestDark/60"}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 2,
+                borderRadius: 12,
+                padding: "8px 4px",
+                fontSize: 11.5,
+                fontWeight: 600,
+                border: "none",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <span style={{ fontSize: 15, lineHeight: 1 }}>{t.icon}</span>
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       <DashboardErrorBoundary>
         {mainTab === "income" && <IncomeDashboard />}
+        {mainTab === "menu" && <MenuDashboard />}
         {mainTab === "expense" && <ExpenseDashboard />}
         {mainTab === "compare" && <CompareDashboard />}
       </DashboardErrorBoundary>
@@ -180,18 +223,17 @@ function IncomeDashboard() {
   const [loading, setLoading] = useState(true);
   const [trends, setTrends] = useState<Trends | null>(null);
   const [trendsLoading, setTrendsLoading] = useState(true);
-  const [topItemsData, setTopItemsData] = useState<TopItemsData | null>(null);
-  const [topItemsLoading, setTopItemsLoading] = useState(true);
   const [showOrderDetail, setShowOrderDetail] = useState(false);
 
   useEffect(() => {
     function load() {
-      fetch("/api/dashboard-summary")
+      fetch("/api/dashboard-summary", { cache: "no-store" })
         .then((res) => res.json())
         .then((json) => {
-          setData(json);
+          if (!json?.error) setData(json);
           setLoading(false);
-        });
+        })
+        .catch(() => setLoading(false));
     }
     load();
     const interval = setInterval(load, 5000);
@@ -200,29 +242,16 @@ function IncomeDashboard() {
 
   useEffect(() => {
     function loadTrends() {
-      fetch("/api/dashboard-trends")
+      fetch("/api/dashboard-trends", { cache: "no-store" })
         .then((res) => res.json())
         .then((json) => {
-          setTrends(json);
+          if (!json?.error) setTrends(json);
           setTrendsLoading(false);
-        });
+        })
+        .catch(() => setTrendsLoading(false));
     }
     loadTrends();
     const interval = setInterval(loadTrends, 30000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    function loadTopItems() {
-      fetch("/api/dashboard-top-items")
-        .then((res) => res.json())
-        .then((json) => {
-          setTopItemsData(json);
-          setTopItemsLoading(false);
-        });
-    }
-    loadTopItems();
-    const interval = setInterval(loadTopItems, 30000);
     return () => clearInterval(interval);
   }, []);
 
@@ -328,32 +357,101 @@ function IncomeDashboard() {
             />
           ))}
       </Section>
+    </div>
+  );
+}
 
+function MenuDashboard() {
+  const [topItemsData, setTopItemsData] = useState<TopItemsData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string>("");
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    function loadTopItems() {
+      fetch("/api/dashboard-top-items", { cache: "no-store" })
+        .then((res) => res.json())
+        .then((json) => {
+          if (json && json.error) {
+            setLoadError(String(json.error));
+          } else {
+            setTopItemsData(json);
+            setSelectedMonth((prev) => prev || json.availableMonths?.[0]?.value || "all");
+          }
+          setLoading(false);
+        })
+        .catch((err) => {
+          setLoadError(String(err));
+          setLoading(false);
+        });
+    }
+    loadTopItems();
+    const interval = setInterval(loadTopItems, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  async function handleDownloadMenuSales() {
+    setDownloading(true);
+    setDownloadError(null);
+    const scope = selectedMonth || "all";
+    try {
+      const res = await fetch(`/api/dashboard-top-items?export=1&month=${encodeURIComponent(scope)}`, {
+        cache: "no-store",
+      });
+      const payload = await res.json();
+      if (!res.ok || payload?.error) {
+        setDownloadError(String(payload?.error || "โหลดข้อมูลไม่สำเร็จ"));
+        return;
+      }
+      const suffix = scope === "all" ? `ทั้งหมด-${todayBangkokDateStr()}` : scope;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `sishere-ยอดขายเมนู-${suffix}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDownloadError(String(err));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  if (loading) return <p className="text-ink/50">กำลังโหลด...</p>;
+  if (loadError) {
+    return (
+      <div style={{ borderRadius: 16, border: "1px solid #D6282833", backgroundColor: "#FCEAEA", padding: 16 }}>
+        <p style={{ fontSize: 13, fontWeight: 700, color: "#D62828", margin: "0 0 6px" }}>โหลดข้อมูลเมนูไม่สำเร็จ</p>
+        <p style={{ fontSize: 12, color: "#3A2A18" }}>{loadError}</p>
+      </div>
+    );
+  }
+  if (!topItemsData) return <p className="text-ink/50">โหลดข้อมูลไม่สำเร็จ</p>;
+
+  const months = topItemsData.availableMonths ?? [];
+
+  return (
+    <div>
       <Section icon="🔥" title="เมนูขายดี Top 5 สัปดาห์นี้" subtitle="ไม่รวมหมวดเครื่องดื่ม">
-        {topItemsLoading && <p className="text-xs text-ink/40">กำลังโหลด...</p>}
-        {!topItemsLoading && topItemsData && (
-          <>
-            <TopItemsList items={topItemsData.topWeekItems} unit="ชิ้น" />
-            {(topItemsData.topWeekItems ?? []).length > 0 && (
-              <div className="mt-3">
-                <ItemPie items={topItemsData.topWeekItems} totalQty={topItemsData.totalWeekQty} />
-              </div>
-            )}
-          </>
+        <TopItemsList items={topItemsData.topWeekItems} unit="ชิ้น" />
+        {(topItemsData.topWeekItems ?? []).length > 0 && (
+          <div className="mt-3">
+            <ItemPie items={topItemsData.topWeekItems} totalQty={topItemsData.totalWeekQty} />
+          </div>
         )}
       </Section>
 
       <Section icon="🔥" title="เมนูขายดี Top 5 เดือนนี้" subtitle="ไม่รวมหมวดเครื่องดื่ม">
-        {topItemsLoading && <p className="text-xs text-ink/40">กำลังโหลด...</p>}
-        {!topItemsLoading && topItemsData && (
-          <>
-            <TopItemsList items={topItemsData.topMonthItems} unit="ชิ้น" />
-            {(topItemsData.topMonthItems ?? []).length > 0 && (
-              <div className="mt-3">
-                <ItemPie items={topItemsData.topMonthItems} totalQty={topItemsData.totalMonthQty} />
-              </div>
-            )}
-          </>
+        <TopItemsList items={topItemsData.topMonthItems} unit="ชิ้น" />
+        {(topItemsData.topMonthItems ?? []).length > 0 && (
+          <div className="mt-3">
+            <ItemPie items={topItemsData.topMonthItems} totalQty={topItemsData.totalMonthQty} />
+          </div>
         )}
       </Section>
 
@@ -362,14 +460,77 @@ function IncomeDashboard() {
         title="เมนูขายน้อยสุด Top 5 เดือนนี้"
         subtitle={
           "ไม่รวมหมวดเครื่องดื่ม" +
-          (!topItemsLoading && topItemsData && topItemsData.zeroSoldCount > 0
+          (topItemsData.zeroSoldCount > 0
             ? ` • มีเมนูขาย 0 ชิ้นเดือนนี้ทั้งหมด ${topItemsData.zeroSoldCount} รายการ`
             : "")
         }
       >
-        {topItemsLoading && <p className="text-xs text-ink/40">กำลังโหลด...</p>}
-        {!topItemsLoading && topItemsData && (
-          <TopItemsList items={topItemsData.bottomMonthItems} unit="ชิ้น" />
+        <TopItemsList items={topItemsData.bottomMonthItems} unit="ชิ้น" />
+      </Section>
+
+      <Section
+        icon="⬇️"
+        title="ดาวน์โหลดข้อมูลยอดขายเมนู (ไปคุยกับ AI)"
+        subtitle="ได้ไฟล์ .json ครบทุกเมนู (ทั้งอาหารและเครื่องดื่ม) แนบถาม AI วิเคราะห์ต่อได้เลย"
+      >
+        <div style={{ marginBottom: 12 }}>
+          <label
+            htmlFor="menu-export-month"
+            style={{ display: "block", fontSize: 12, color: "#3A2A18", opacity: 0.7, marginBottom: 6 }}
+          >
+            เลือกช่วงข้อมูลที่ต้องการดาวน์โหลด
+          </label>
+          <select
+            id="menu-export-month"
+            value={selectedMonth || "all"}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            style={{
+              width: "100%",
+              maxWidth: "100%",
+              boxSizing: "border-box",
+              borderRadius: 12,
+              border: "1px solid #8B3A2B44",
+              backgroundColor: "#FAF7F2",
+              padding: "10px 12px",
+              fontSize: 14,
+              color: "#3A2A18",
+            }}
+          >
+            {months.map((m, idx) => (
+              <option key={m.value} value={m.value}>
+                {m.label}{idx === 0 ? " (เดือนนี้)" : ""}
+              </option>
+            ))}
+            <option value="all">ทั้งหมด (ทุกเดือนที่มีข้อมูล)</option>
+          </select>
+        </div>
+
+        <button
+          onClick={handleDownloadMenuSales}
+          disabled={downloading}
+          style={{
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            borderRadius: 9999,
+            backgroundColor: downloading ? "#F5EFE6" : "#fff",
+            border: "1.5px solid #8B3A2B",
+            padding: "12px 20px",
+            fontSize: 14,
+            fontWeight: 700,
+            color: "#8B3A2B",
+            opacity: downloading ? 0.7 : 1,
+          }}
+        >
+          {downloading ? "กำลังเตรียมไฟล์..." : "⬇️ ดาวน์โหลดยอดขายเมนู (.json)"}
+        </button>
+
+        {downloadError && (
+          <p style={{ marginTop: 8, fontSize: 12, color: "#D62828" }}>
+            ดาวน์โหลดไม่สำเร็จ: {downloadError}
+          </p>
         )}
       </Section>
     </div>
@@ -383,51 +544,42 @@ function ExpenseDashboard() {
   const [trends, setTrends] = useState<ExpenseTrends | null>(null);
   const [trendsLoading, setTrendsLoading] = useState(true);
   const [trendsError, setTrendsError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
 
-  useEffect(() => {
-    function load() {
-      fetch("/api/expense-summary")
-        .then((res) => res.json())
-        .then((json) => {
-          if (json && json.error) {
-            setSummaryError(json.error);
-          } else {
-            setSummary(json);
-          }
-          setSummaryLoading(false);
-        })
-        .catch((err) => {
-          setSummaryError(String(err));
-          setSummaryLoading(false);
-        });
+  const loadAll = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    try {
+      const [sumRes, trRes] = await Promise.all([
+        fetch("/api/expense-summary", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/expense-trends", { cache: "no-store" }).then((r) => r.json()),
+      ]);
+      if (sumRes && sumRes.error) {
+        setSummaryError(String(sumRes.error));
+      } else {
+        setSummaryError(null);
+        setSummary(sumRes);
+      }
+      if (trRes && trRes.error) {
+        setTrendsError(String(trRes.error));
+      } else {
+        setTrendsError(null);
+        setTrends(trRes);
+      }
+    } catch (err) {
+      setSummaryError(String(err));
+    } finally {
+      setSummaryLoading(false);
+      setTrendsLoading(false);
+      if (isManual) setRefreshing(false);
     }
-    load();
-    const interval = setInterval(load, 10000);
-    return () => clearInterval(interval);
   }, []);
 
   useEffect(() => {
-    function loadTrends() {
-      fetch("/api/expense-trends")
-        .then((res) => res.json())
-        .then((json) => {
-          if (json && json.error) {
-            setTrendsError(json.error);
-          } else {
-            setTrends(json);
-          }
-          setTrendsLoading(false);
-        })
-        .catch((err) => {
-          setTrendsError(String(err));
-          setTrendsLoading(false);
-        });
-    }
-    loadTrends();
-    const interval = setInterval(loadTrends, 30000);
+    loadAll(false);
+    const interval = setInterval(() => loadAll(false), 15000);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadAll]);
 
   if (summaryLoading) return <p className="text-ink/50">กำลังโหลด...</p>;
   if (summaryError) {
@@ -458,17 +610,43 @@ function ExpenseDashboard() {
 
   return (
     <div>
-      <div className="mb-4 flex gap-3">
-        <Card label="รายจ่ายวันนี้" value={`${businessTodayTotal.toLocaleString()} บาท`} onClick={() => setShowDetail(true)} />
-        <Card label="สลิป/รายการวันนี้" value={`${businessTodayEntries.length}`} onClick={() => setShowDetail(true)} />
+      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+        <button
+          onClick={() => loadAll(true)}
+          disabled={refreshing}
+          style={{
+            borderRadius: 9999,
+            border: "1px solid #8B3A2B33",
+            backgroundColor: "#fff",
+            padding: "5px 12px",
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: "#8B3A2B",
+            opacity: refreshing ? 0.6 : 1,
+          }}
+        >
+          {refreshing ? "กำลังอัปเดต..." : "🔄 อัปเดตยอดล่าสุด"}
+        </button>
       </div>
-      <p style={{ marginTop: -8, marginBottom: 16, fontSize: 11, color: "#3A2A18", opacity: 0.4 }}>
-        แตะกล่องด้านบนเพื่อดูว่ารายจ่ายวันนี้มาจากรายการไหนบ้าง (ไม่รวมหมวดส่วนตัว)
+
+      <div className="mb-4 flex gap-3">
+        <Card
+          label={`รายจ่ายร้านวันนี้ (${businessTodayEntries.length} บิล)`}
+          value={`${businessTodayTotal.toLocaleString()} บาท`}
+          onClick={() => setShowDetail(true)}
+        />
+        <Card
+          label="รายจ่ายร้านเดือนนี้"
+          value={trends ? `${trends.thisMonthTotal.toLocaleString()} บาท` : "..."}
+        />
+      </div>
+      <p style={{ marginTop: -8, marginBottom: 16, fontSize: 11, color: "#3A2A18", opacity: 0.45 }}>
+        แตะกล่องวันนี้เพื่อดูรายการ (ไม่รวมหมวดส่วนตัว · ถ้าบันทึกย้อนหลังของวันก่อน ยอดจะอัปเดตที่ช่องเดือนนี้)
       </p>
 
       {showDetail && <ExpenseDetailModal entries={businessTodayEntries} onClose={() => setShowDetail(false)} />}
 
-      <Section icon="📉" title="รายจ่ายย้อนหลัง 7 วัน">
+      <Section icon="📉" title="รายจ่ายร้านย้อนหลัง 7 วัน" subtitle="ไม่รวมหมวดส่วนตัว">
         {trendsLoading && <p className="text-xs text-ink/40">กำลังโหลด...</p>}
         {!trendsLoading && trendsError && <p className="text-xs" style={{ color: "#D62828" }}>โหลดข้อมูลไม่สำเร็จ: {trendsError}</p>}
         {!trendsLoading && !trends && !trendsError && <p className="text-xs text-ink/40">โหลดข้อมูลไม่สำเร็จ</p>}
@@ -494,8 +672,8 @@ function ExpenseDashboard() {
             />
           </div>
         )}
-        <p style={{ marginTop: 8, fontSize: 11, color: "#3A2A18", opacity: 0.4 }}>
-          ตัวเลขเทียบสัปดาห์/เดือนด้านบน นับรวมทุกหมวด (รวมหมวดส่วนตัวด้วย ถ้ามี)
+        <p style={{ marginTop: 8, fontSize: 11, color: "#3A2A18", opacity: 0.45 }}>
+          ตัวเลขทั้งหมดในหน้านี้ไม่รวมหมวด &quot;ส่วนตัว&quot; และยังไม่รวมค่าคอมเดลิเวอรี่ (ดูแบบรวมค่าคอมได้ที่แท็บ เปรียบเทียบ)
         </p>
       </Section>
 
@@ -550,39 +728,45 @@ function CompareDashboard() {
   const [expense, setExpense] = useState<ExpenseSummary | null>(null);
   const [expenseTrends, setExpenseTrends] = useState<ExpenseTrends | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function loadAll() {
-      try {
-        const [incomeRes, incomeTrendsRes, expenseRes, expenseTrendsRes] = await Promise.all([
-          fetch("/api/dashboard-summary").then((r) => r.json()),
-          fetch("/api/dashboard-trends").then((r) => r.json()),
-          fetch("/api/expense-summary").then((r) => r.json()),
-          fetch("/api/expense-trends").then((r) => r.json()),
-        ]);
-        const firstError =
-          (incomeRes && incomeRes.error) ||
-          (incomeTrendsRes && incomeTrendsRes.error) ||
-          (expenseRes && expenseRes.error) ||
-          (expenseTrendsRes && expenseTrendsRes.error);
-        if (firstError) {
-          setLoadError(String(firstError));
-        } else {
-          setIncome(incomeRes);
-          setIncomeTrends(incomeTrendsRes);
-          setExpense(expenseRes);
-          setExpenseTrends(expenseTrendsRes);
-        }
-      } catch (err) {
-        setLoadError(String(err));
+  const loadAll = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    try {
+      const [incomeRes, incomeTrendsRes, expenseRes, expenseTrendsRes] = await Promise.all([
+        fetch("/api/dashboard-summary", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/dashboard-trends", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/expense-summary", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/expense-trends", { cache: "no-store" }).then((r) => r.json()),
+      ]);
+      const firstError =
+        (incomeRes && incomeRes.error) ||
+        (incomeTrendsRes && incomeTrendsRes.error) ||
+        (expenseRes && expenseRes.error) ||
+        (expenseTrendsRes && expenseTrendsRes.error);
+      if (firstError) {
+        setLoadError(String(firstError));
+      } else {
+        setLoadError(null);
+        setIncome(incomeRes);
+        setIncomeTrends(incomeTrendsRes);
+        setExpense(expenseRes);
+        setExpenseTrends(expenseTrendsRes);
       }
+    } catch (err) {
+      setLoadError(String(err));
+    } finally {
       setLoading(false);
+      if (isManual) setRefreshing(false);
     }
-    loadAll();
-    const interval = setInterval(loadAll, 30000);
-    return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    loadAll(false);
+    const interval = setInterval(() => loadAll(false), 30000);
+    return () => clearInterval(interval);
+  }, [loadAll]);
 
   if (loading) return <p className="text-ink/50">กำลังโหลด...</p>;
   if (loadError) {
@@ -597,54 +781,116 @@ function CompareDashboard() {
     return <p className="text-ink/50">โหลดข้อมูลไม่สำเร็จ</p>;
   }
 
-  const businessTodayExpense = (expense.todayEntries ?? [])
+  const safeIncome = income;
+  const safeIncomeTrends = incomeTrends;
+  const safeExpense = expense;
+  const safeExpenseTrends = expenseTrends;
+
+  // รายจ่ายร้านทั้งหมด (ไม่รวมหมวด "ส่วนตัว" แล้วทุกจุด)
+  const businessTodayExpense = (safeExpense.todayEntries ?? [])
     .filter((e) => e.category !== PERSONAL_CATEGORY)
     .reduce((s, e) => s + Number(e.amount), 0);
-  const todayFee = incomeTrends.todayFee ?? 0;
+  const todayFee = safeIncomeTrends.todayFee ?? 0;
   const todayExpenseWithFee = businessTodayExpense + todayFee;
-  const todayProfit = income.totalSales - todayExpenseWithFee;
+  const todayProfit = safeIncome.totalSales - todayExpenseWithFee;
 
-  const weekFee = incomeTrends.thisWeekFee ?? 0;
-  const lastWeekFee = incomeTrends.lastWeekFee ?? 0;
-  const weekProfit = incomeTrends.thisWeekTotal - expenseTrends.thisWeekTotal - weekFee;
-  const lastWeekProfit = incomeTrends.lastWeekTotal - expenseTrends.lastWeekTotal - lastWeekFee;
-  const weekProfitPct = lastWeekProfit !== 0 ? ((weekProfit - lastWeekProfit) / Math.abs(lastWeekProfit)) * 100 : null;
+  // ยอดส่วนตัวแยกต่างหาก
+  const personalToday =
+    safeExpenseTrends.personalTodayTotal ??
+    (safeExpense.todayEntries ?? [])
+      .filter((e) => e.category === PERSONAL_CATEGORY)
+      .reduce((s, e) => s + Number(e.amount), 0);
+  const personalThisWeek = safeExpenseTrends.personalThisWeekTotal ?? 0;
+  const personalThisMonth = safeExpenseTrends.personalThisMonthTotal ?? 0;
+  const personalLastMonth = safeExpenseTrends.personalLastMonthTotal ?? 0;
 
-  const monthFee = incomeTrends.thisMonthFee ?? 0;
-  const lastMonthFee = incomeTrends.lastMonthSamePeriodFee ?? 0;
-  const monthProfit = incomeTrends.thisMonthTotal - expenseTrends.thisMonthTotal - monthFee;
-  const lastMonthProfit = incomeTrends.lastMonthSamePeriodTotal - expenseTrends.lastMonthSamePeriodTotal - lastMonthFee;
+  const weekFee = safeIncomeTrends.thisWeekFee ?? 0;
+  const lastWeekFee = safeIncomeTrends.lastWeekFee ?? 0;
+  const weekProfit = safeIncomeTrends.thisWeekTotal - safeExpenseTrends.thisWeekTotal - weekFee;
+  const lastWeekProfit = safeIncomeTrends.lastWeekTotal - safeExpenseTrends.lastWeekTotal - lastWeekFee;
+  const weekProfitPct =
+    lastWeekProfit !== 0 ? ((weekProfit - lastWeekProfit) / Math.abs(lastWeekProfit)) * 100 : null;
+
+  const monthFee = safeIncomeTrends.thisMonthFee ?? 0;
+  const lastMonthFee = safeIncomeTrends.lastMonthSamePeriodFee ?? 0;
+  const monthBusinessExpense = safeExpenseTrends.thisMonthTotal + monthFee;
+  const lastMonthBusinessExpense = safeExpenseTrends.lastMonthSamePeriodTotal + lastMonthFee;
+  const monthProfit = safeIncomeTrends.thisMonthTotal - monthBusinessExpense;
+  const lastMonthProfit = safeIncomeTrends.lastMonthSamePeriodTotal - lastMonthBusinessExpense;
   const monthProfitPct =
     lastMonthProfit !== 0 ? ((monthProfit - lastMonthProfit) / Math.abs(lastMonthProfit)) * 100 : null;
 
-  const monthBusinessExpense =
-    Object.entries(expenseTrends.monthByCategory ?? {})
-      .filter(([cat]) => cat !== PERSONAL_CATEGORY)
-      .reduce((s, [, v]) => s + v, 0) + monthFee;
-  const monthIncomeForDonut = incomeTrends.thisMonthTotal || 1;
+  const monthIncomeForDonut = safeIncomeTrends.thisMonthTotal || 1;
   const monthProfitForDonut = Math.max(0, monthIncomeForDonut - monthBusinessExpense);
 
+  // รวมข้อมูล 6 เดือนย้อนหลัง (รายรับ + ค่าคอม + รายจ่ายร้าน + ส่วนตัว)
+  const expMonthMap = new Map(
+    (safeExpenseTrends.monthlyHistory ?? []).map((item) => [item.month, item])
+  );
+  const incMonthMap = new Map(
+    (safeIncomeTrends.monthlyHistory ?? []).map((item) => [item.month, item])
+  );
+  const monthKeys = (
+    safeIncomeTrends.monthlyHistory?.map((m) => m.month) ??
+    safeExpenseTrends.monthlyHistory?.map((m) => m.month) ??
+    []
+  ).slice(0, 6);
+
+  const sixMonthsSummary = monthKeys.map((month) => {
+    const inc = incMonthMap.get(month);
+    const exp = expMonthMap.get(month);
+    const incomeTotal = inc?.incomeTotal ?? 0;
+    const feeTotal = inc?.feeTotal ?? 0;
+    const rawBusinessExpense = exp?.businessTotal ?? 0;
+    const totalStoreExpense = rawBusinessExpense + feeTotal;
+    const personalTotal = exp?.personalTotal ?? 0;
+    const storeProfit = incomeTotal - totalStoreExpense;
+    return {
+      month,
+      label: inc?.label ?? exp?.label ?? month,
+      incomeTotal,
+      feeTotal,
+      rawBusinessExpense,
+      totalStoreExpense,
+      storeProfit,
+      personalTotal,
+    };
+  });
+
+  // กราฟรายวัน 7 วันล่าสุด: รวมค่าคอมเข้าไปในแท่งรายจ่ายร้านด้วย
+  const expenseDailyWithFee: DailySale[] = (safeIncomeTrends.dailySales ?? []).map((incDay) => {
+    const expDay = (safeExpenseTrends.dailyExpenses ?? []).find((d) => d.date === incDay.date);
+    return {
+      date: incDay.date,
+      label: incDay.label,
+      total: (expDay?.total ?? 0) + (incDay.fee ?? 0),
+    };
+  });
+
   function downloadData() {
+    const businessAllTimeByCategory = Object.fromEntries(
+      Object.entries(safeExpense.allTimeByCategory ?? {}).filter(([cat]) => cat !== PERSONAL_CATEGORY)
+    );
     const payload = {
       generatedAt: new Date().toISOString(),
       income: {
-        today: income!.totalSales,
-        todayOrderCount: income!.orderCount,
-        thisWeek: incomeTrends!.thisWeekTotal,
-        lastWeek: incomeTrends!.lastWeekTotal,
-        thisMonth: incomeTrends!.thisMonthTotal,
-        lastMonthSamePeriod: incomeTrends!.lastMonthSamePeriodTotal,
-        byChannelAllTime: income!.allTimeByChannel ?? {},
-        dailyLast7Days: incomeTrends!.dailySales,
+        today: safeIncome.totalSales,
+        todayOrderCount: safeIncome.orderCount,
+        thisWeek: safeIncomeTrends.thisWeekTotal,
+        lastWeek: safeIncomeTrends.lastWeekTotal,
+        thisMonth: safeIncomeTrends.thisMonthTotal,
+        lastMonthSamePeriod: safeIncomeTrends.lastMonthSamePeriodTotal,
+        byChannelAllTime: safeIncome.allTimeByChannel ?? {},
+        dailyLast7Days: safeIncomeTrends.dailySales,
       },
-      expense: {
+      storeExpense: {
         today: todayExpenseWithFee,
-        thisWeek: expenseTrends!.thisWeekTotal + weekFee,
-        lastWeek: expenseTrends!.lastWeekTotal + lastWeekFee,
-        thisMonth: expenseTrends!.thisMonthTotal + monthFee,
-        lastMonthSamePeriod: expenseTrends!.lastMonthSamePeriodTotal + lastMonthFee,
-        byCategoryAllTime: expense!.allTimeByCategory ?? {},
-        dailyLast7Days: expenseTrends!.dailyExpenses,
+        thisWeek: safeExpenseTrends.thisWeekTotal + weekFee,
+        lastWeek: safeExpenseTrends.lastWeekTotal + lastWeekFee,
+        thisMonth: monthBusinessExpense,
+        lastMonthSamePeriod: lastMonthBusinessExpense,
+        byCategoryAllTime: businessAllTimeByCategory,
+        dailyLast7Days: expenseDailyWithFee,
         commissionFee: {
           today: todayFee,
           thisWeek: weekFee,
@@ -652,15 +898,33 @@ function CompareDashboard() {
           thisMonth: monthFee,
           lastMonthSamePeriod: lastMonthFee,
         },
-        note: "ยอดรายจ่ายทั้งหมดนี้ไม่รวมหมวด ส่วนตัว แต่รวมค่าคอมมิชชั่นจากตารางกระทบยอดด้วยแล้ว",
+        note: "ยอดรายจ่ายร้านทั้งหมดนี้ไม่รวมหมวด ส่วนตัว แต่รวมค่าคอมมิชชั่นจากตารางกระทบยอดแล้ว",
       },
-      profit: {
+      personalExpense: {
+        today: personalToday,
+        thisWeek: personalThisWeek,
+        thisMonth: personalThisMonth,
+        lastMonth: personalLastMonth,
+        allTime: (safeExpense.allTimeByCategory ?? {})[PERSONAL_CATEGORY] ?? 0,
+        note: "ยอดส่วนตัวแยกไว้ต่างหาก ไม่นำไปหักกำไรร้าน",
+      },
+      storeProfit: {
         today: todayProfit,
         thisWeek: weekProfit,
         lastWeek: lastWeekProfit,
         thisMonth: monthProfit,
         lastMonthSamePeriod: lastMonthProfit,
       },
+      monthlyHistory6Months: sixMonthsSummary.map((m) => ({
+        month: m.month,
+        label: m.label,
+        income: m.incomeTotal,
+        storeExpenseWithoutFee: m.rawBusinessExpense,
+        commissionFee: m.feeTotal,
+        totalStoreExpense: m.totalStoreExpense,
+        storeProfit: m.storeProfit,
+        personalExpense: m.personalTotal,
+      })),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -675,27 +939,78 @@ function CompareDashboard() {
 
   return (
     <div>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+        <button
+          onClick={() => loadAll(true)}
+          disabled={refreshing}
+          style={{
+            borderRadius: 9999,
+            border: "1px solid #8B3A2B33",
+            backgroundColor: "#fff",
+            padding: "5px 12px",
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: "#8B3A2B",
+            opacity: refreshing ? 0.6 : 1,
+          }}
+        >
+          {refreshing ? "กำลังอัปเดต..." : "🔄 อัปเดตยอดล่าสุด"}
+        </button>
+      </div>
+
+      {/* กำไรร้านวันนี้ */}
       <div
-        className="mb-4 rounded-xl p-4"
-        style={{ backgroundColor: todayProfit >= 0 ? "#16A34A1A" : "#D628281A" }}
+        style={{
+          marginBottom: 10,
+          borderRadius: 14,
+          padding: 16,
+          backgroundColor: todayProfit >= 0 ? "#16A34A1A" : "#D628281A",
+        }}
       >
         <div style={{ fontSize: 11, color: todayProfit >= 0 ? "#0F6B3D" : "#D62828", marginBottom: 4 }}>
-          กำไรวันนี้
+          กำไรร้านวันนี้ (ไม่รวมส่วนตัว)
         </div>
-        <div style={{ fontSize: 19, fontWeight: 700, color: todayProfit >= 0 ? "#0F6B3D" : "#D62828" }}>
+        <div style={{ fontSize: 20, fontWeight: 700, color: todayProfit >= 0 ? "#0F6B3D" : "#D62828" }}>
           {todayProfit.toLocaleString()} บาท
         </div>
         <div style={{ fontSize: 11, color: "#3A2A1899", marginTop: 2 }}>
-          รายรับ {income.totalSales.toLocaleString()} · รายจ่าย {todayExpenseWithFee.toLocaleString()}
+          รายรับ {safeIncome.totalSales.toLocaleString()} · จ่ายร้าน {todayExpenseWithFee.toLocaleString()}
           {todayFee > 0 ? ` (รวมค่าคอม ${todayFee.toLocaleString()})` : ""}
         </div>
       </div>
 
-      <Section icon="📊" title="รายรับ-รายจ่าย 7 วันล่าสุด">
-        <CompareBarChart incomeDays={incomeTrends.dailySales} expenseDays={expenseTrends.dailyExpenses} />
+      {/* ยอดส่วนตัวแยกต่างหาก */}
+      <div
+        style={{
+          marginBottom: 16,
+          borderRadius: 14,
+          padding: "12px 16px",
+          backgroundColor: "#F4EFF8",
+          border: "1px solid #6B4E8E26",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 12,
+        }}
+      >
+        <div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#5B3E7A" }}>
+            👛 ยอดส่วนตัวเดือนนี้
+          </div>
+          <div style={{ fontSize: 11, color: "#5B3E7A", opacity: 0.75, marginTop: 2 }}>
+            วันนี้ {personalToday.toLocaleString()} · 7 วัน {personalThisWeek.toLocaleString()} (ไม่หักกำไรร้าน)
+          </div>
+        </div>
+        <div style={{ fontSize: 16, fontWeight: 700, color: "#5B3E7A", flexShrink: 0 }}>
+          {personalThisMonth.toLocaleString()} บาท
+        </div>
+      </div>
+
+      <Section icon="📊" title="รายรับ-รายจ่ายร้าน 7 วันล่าสุด" subtitle="ไม่รวมส่วนตัว · รวมค่าคอมเดลิเวอรี่แล้ว">
+        <CompareBarChart incomeDays={safeIncomeTrends.dailySales} expenseDays={expenseDailyWithFee} />
         <div className="mt-3 flex gap-3">
           <CompareCard
-            label="กำไรสัปดาห์นี้"
+            label="กำไรร้านสัปดาห์นี้"
             current={weekProfit}
             previous={lastWeekProfit}
             pct={weekProfitPct}
@@ -703,7 +1018,7 @@ function CompareDashboard() {
             goodDirection="up"
           />
           <CompareCard
-            label="กำไรเดือนนี้"
+            label="กำไรร้านเดือนนี้"
             current={monthProfit}
             previous={lastMonthProfit}
             pct={monthProfitPct}
@@ -713,27 +1028,134 @@ function CompareDashboard() {
         </div>
       </Section>
 
-      <Section icon="🥧" title="รายรับ 100% ไปไหนบ้าง (เดือนนี้)">
+      <Section icon="🥧" title="รายรับ 100% ไปไหนบ้าง (เดือนนี้)" subtitle="เฉพาะยอดของร้าน ไม่รวมส่วนตัว">
         <DonutChart
           segments={[
-            { label: "กำไร", value: monthProfitForDonut, color: "#16A34A" },
-            { label: "รายจ่าย", value: monthBusinessExpense, color: "#8B3A2B" },
+            { label: "กำไรร้าน", value: monthProfitForDonut, color: "#16A34A" },
+            { label: "รายจ่ายร้าน", value: monthBusinessExpense, color: "#8B3A2B" },
           ]}
         />
+      </Section>
+
+      {/* การ์ดสรุป 6 เดือนย้อนหลัง เรียงลงมาทีละเดือน */}
+      <Section
+        icon="📅"
+        title="สรุปย้อนหลัง 6 เดือน"
+        subtitle="เรียงจากเดือนล่าสุดลงไป (รายจ่ายร้านรวมค่าคอมแล้ว · แยกส่วนตัวไว้ต่างหาก)"
+      >
+        {sixMonthsSummary.length === 0 && <Empty />}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {sixMonthsSummary.map((m, idx) => {
+            const isPositive = m.storeProfit >= 0;
+            return (
+              <div
+                key={m.month}
+                style={{
+                  borderRadius: 14,
+                  border: idx === 0 ? "1.5px solid #E8792F55" : "1px solid #EFE9DA",
+                  backgroundColor: idx === 0 ? "#FFFBF5" : "#FFFFFF",
+                  padding: 12,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: 8,
+                    paddingBottom: 6,
+                    borderBottom: "1px solid #EFE9DA",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 700, color: "#3A2A18" }}>
+                      {m.label}
+                    </span>
+                    {idx === 0 && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 600,
+                          color: "#B85A1F",
+                          backgroundColor: "#E8792F1F",
+                          borderRadius: 9999,
+                          padding: "2px 7px",
+                        }}
+                      >
+                        เดือนนี้
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 700,
+                      color: isPositive ? "#0F6B3D" : "#D62828",
+                    }}
+                  >
+                    กำไร {isPositive ? "+" : ""}
+                    {m.storeProfit.toLocaleString()} บ.
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr 1fr",
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 10.5, color: "#3A2A18", opacity: 0.55 }}>รายรับ</div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: "#0F6B3D", marginTop: 1 }}>
+                      {m.incomeTotal.toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10.5, color: "#3A2A18", opacity: 0.55 }}>จ่ายร้าน</div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: "#8B3A2B", marginTop: 1 }}>
+                      {m.totalStoreExpense.toLocaleString()}
+                    </div>
+                    {m.feeTotal > 0 && (
+                      <div style={{ fontSize: 9.5, color: "#3A2A18", opacity: 0.45 }}>
+                        ค่าคอม {m.feeTotal.toLocaleString()}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10.5, color: "#5B3E7A", opacity: 0.8 }}>ส่วนตัว</div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: "#5B3E7A", marginTop: 1 }}>
+                      {m.personalTotal.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </Section>
 
       <button
         onClick={downloadData}
         style={{
-          width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
-          borderRadius: 9999, backgroundColor: "#fff", border: "1.5px solid #8B3A2B",
-          padding: "12px 20px", fontSize: 14, fontWeight: 700, color: "#8B3A2B"
+          width: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 8,
+          borderRadius: 9999,
+          backgroundColor: "#fff",
+          border: "1.5px solid #8B3A2B",
+          padding: "12px 20px",
+          fontSize: 14,
+          fontWeight: 700,
+          color: "#8B3A2B",
         }}
       >
         ⬇️ ดาวน์โหลดข้อมูล (ไปคุยกับ Claude)
       </button>
       <p style={{ marginTop: 8, fontSize: 11, color: "#3A2A18", opacity: 0.4, textAlign: "center" }}>
-        ได้ไฟล์ .json สรุปรายรับ-รายจ่าย-กำไร เอาไปแนบถามใน Claude ต่อได้เลย
+        ได้ไฟล์ .json สรุปรายรับ-รายจ่าย-กำไร + ย้อนหลัง 6 เดือน (แยกส่วนตัวให้แล้ว)
       </p>
     </div>
   );
@@ -783,6 +1205,7 @@ function Card({ label, value, onClick }: { label: string; value: string; onClick
 function orderSourceLabel(o: Summary["orderDetails"][number]): string {
   if (o.channel === "grab") return `Grab${o.platformOrderNo ? " · " + o.platformOrderNo : ""}`;
   if (o.channel === "lineman") return `LINE MAN${o.platformOrderNo ? " · " + o.platformOrderNo : ""}`;
+  if (o.channel === "store") return "หน้าร้าน";
   if (o.orderType === "table") return `โต๊ะ ${o.tableNumber ?? "-"}`;
   if (o.orderType === "takeaway") return "กลับบ้าน (เมนูออนไลน์)";
   return "เมนูออนไลน์";
@@ -793,13 +1216,8 @@ function formatTimeBangkok(iso: string) {
     timeZone: "Asia/Bangkok",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false
+    hour12: false,
   }).format(new Date(iso));
-}
-
-function dayLabelBangkok(dateStr: string) {
-  const d = new Date(dateStr + "T12:00:00+07:00");
-  return new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", weekday: "short", day: "numeric", month: "short" }).format(d);
 }
 
 function todayBangkokDateStr(): string {
@@ -818,7 +1236,7 @@ function OrderDetailModal({ data, onClose }: { data: Summary; onClose: () => voi
         zIndex: 60,
         background: "rgba(58,42,24,0.45)",
         display: "flex",
-        alignItems: "flex-end"
+        alignItems: "flex-end",
       }}
     >
       <div
@@ -830,7 +1248,7 @@ function OrderDetailModal({ data, onClose }: { data: Summary; onClose: () => voi
           background: "#fff",
           borderTopLeftRadius: 24,
           borderTopRightRadius: 24,
-          padding: 20
+          padding: 20,
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
@@ -857,7 +1275,7 @@ function OrderDetailModal({ data, onClose }: { data: Summary; onClose: () => voi
               justifyContent: "space-between",
               alignItems: "center",
               padding: "10px 0",
-              borderBottom: "1px solid #EFE9DA"
+              borderBottom: "1px solid #EFE9DA",
             }}
           >
             <div style={{ minWidth: 0 }}>
@@ -880,7 +1298,7 @@ function OrderDetailModal({ data, onClose }: { data: Summary; onClose: () => voi
               display: "flex",
               justifyContent: "space-between",
               paddingTop: 12,
-              marginTop: 4
+              marginTop: 4,
             }}
           >
             <p style={{ fontSize: 13, fontWeight: 700, color: "#3A2A18" }}>รวม</p>
@@ -908,7 +1326,7 @@ function ExpenseDetailModal({ entries: entriesProp, onClose }: { entries: Expens
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
           <h3 style={{ fontSize: 16, fontWeight: 700, color: "#3A2A18", margin: 0 }}>
-            รายจ่ายวันนี้ทั้งหมด ({entries.length} รายการ)
+            รายจ่ายร้านวันนี้ทั้งหมด ({entries.length} รายการ)
           </h3>
           <button onClick={onClose} style={{ fontSize: 13, color: "#3A2A18", opacity: 0.5, border: "none", background: "none" }}>
             ปิด
@@ -978,7 +1396,7 @@ function DailyBarChart({
                   color: "#3A2A18",
                   opacity: 0.65,
                   whiteSpace: "nowrap",
-                  fontVariantNumeric: "tabular-nums"
+                  fontVariantNumeric: "tabular-nums",
                 }}
               >
                 {Math.round(day.total).toLocaleString()}
@@ -988,7 +1406,7 @@ function DailyBarChart({
                   className="w-full rounded-t"
                   style={{
                     height: heightPx,
-                    backgroundColor: isToday ? todayColor : barColor
+                    backgroundColor: isToday ? todayColor : barColor,
                   }}
                 />
               </div>
@@ -997,7 +1415,7 @@ function DailyBarChart({
                   fontSize: 12,
                   fontWeight: isToday ? 700 : 400,
                   color: isToday ? todayColor : "#3A2A18",
-                  opacity: isToday ? 1 : 0.6
+                  opacity: isToday ? 1 : 0.6,
                 }}
               >
                 {day.label}
@@ -1016,6 +1434,7 @@ function DailyBarChart({
 function CompareBarChart({ incomeDays: incomeDaysProp, expenseDays: expenseDaysProp }: { incomeDays: DailySale[]; expenseDays: DailySale[] }) {
   const incomeDays = incomeDaysProp ?? [];
   const expenseDays = expenseDaysProp ?? [];
+  const expenseByDate = new Map(expenseDays.map((d) => [d.date, d.total]));
   const max = Math.max(1, ...incomeDays.map((d) => d.total), ...expenseDays.map((d) => d.total));
   const BAR_AREA_PX = 100;
   return (
@@ -1027,14 +1446,14 @@ function CompareBarChart({ incomeDays: incomeDaysProp, expenseDays: expenseDaysP
         </span>
         <span style={{ fontSize: 11, color: "#3A2A1899" }}>
           <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 2, background: "#8B3A2B", marginRight: 4 }} />
-          รายจ่าย
+          รายจ่ายร้าน
         </span>
       </div>
       <div className="flex items-end gap-2">
-        {incomeDays.map((day, i) => {
-          const expenseDay = expenseDays[i];
+        {incomeDays.map((day) => {
+          const expTotal = expenseByDate.get(day.date) ?? 0;
           const incomeH = Math.max(4, Math.round((day.total / max) * BAR_AREA_PX));
-          const expenseH = Math.max(4, Math.round(((expenseDay?.total ?? 0) / max) * BAR_AREA_PX));
+          const expenseH = Math.max(4, Math.round((expTotal / max) * BAR_AREA_PX));
           return (
             <div key={day.date} className="flex flex-1 flex-col items-center" style={{ gap: 4 }}>
               <div className="flex items-end justify-center" style={{ height: BAR_AREA_PX, gap: 3 }}>
@@ -1107,7 +1526,7 @@ function DonutChart({
                 borderRadius: 3,
                 background: seg.color,
                 flexShrink: 0,
-                display: "inline-block"
+                display: "inline-block",
               }}
             />
             <span
@@ -1133,7 +1552,7 @@ function ItemPie({ items: itemsProp, totalQty = 0 }: { items: [string, number][]
   const segments = items.map(([name, qty], i) => ({
     label: name,
     value: qty,
-    color: ITEM_PIE_COLORS[i % ITEM_PIE_COLORS.length]
+    color: ITEM_PIE_COLORS[i % ITEM_PIE_COLORS.length],
   }));
   if (othersQty > 0) {
     segments.push({ label: "เมนูอื่นๆ", value: othersQty, color: OTHERS_COLOR });
