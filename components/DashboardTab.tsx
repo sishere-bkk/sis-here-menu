@@ -48,6 +48,8 @@ type IncomeMonthlyItem = {
   label: string;
   incomeTotal: number;
   feeTotal: number;
+  rawFeeTotal?: number;
+  thaiChuayThaiTotal?: number;
   orderCount: number;
 };
 
@@ -74,6 +76,7 @@ type Trends = {
   lastWeekFee?: number;
   thisMonthFee?: number;
   lastMonthSamePeriodFee?: number;
+  thisMonthThaiChuayThai?: number;
   monthlyHistory?: IncomeMonthlyItem[];
 };
 
@@ -786,7 +789,7 @@ function CompareDashboard() {
   const safeExpense = expense;
   const safeExpenseTrends = expenseTrends;
 
-  // รายจ่ายร้านทั้งหมด (ไม่รวมหมวด "ส่วนตัว" แล้วทุกจุด)
+  // รายจ่ายร้านทั้งหมด (ไม่รวมหมวด "ส่วนตัว" + หักไทยช่วยไทยออกจากค่าคอมแล้ว)
   const businessTodayExpense = (safeExpense.todayEntries ?? [])
     .filter((e) => e.category !== PERSONAL_CATEGORY)
     .reduce((s, e) => s + Number(e.amount), 0);
@@ -823,7 +826,7 @@ function CompareDashboard() {
   const monthIncomeForDonut = safeIncomeTrends.thisMonthTotal || 1;
   const monthProfitForDonut = Math.max(0, monthIncomeForDonut - monthBusinessExpense);
 
-  // รวมข้อมูล 6 เดือนย้อนหลัง (รายรับ + ค่าคอม + รายจ่ายร้าน + ส่วนตัว)
+  // รวมข้อมูล 6 เดือนย้อนหลัง (รายรับ + ค่าคอมสุทธิหลังหักไทยช่วยไทย + รายจ่ายร้าน + ส่วนตัว)
   const expMonthMap = new Map(
     (safeExpenseTrends.monthlyHistory ?? []).map((item) => [item.month, item])
   );
@@ -841,6 +844,8 @@ function CompareDashboard() {
     const exp = expMonthMap.get(month);
     const incomeTotal = inc?.incomeTotal ?? 0;
     const feeTotal = inc?.feeTotal ?? 0;
+    const rawFeeTotal = inc?.rawFeeTotal ?? feeTotal;
+    const thaiChuayThaiTotal = inc?.thaiChuayThaiTotal ?? 0;
     const rawBusinessExpense = exp?.businessTotal ?? 0;
     const totalStoreExpense = rawBusinessExpense + feeTotal;
     const personalTotal = exp?.personalTotal ?? 0;
@@ -850,6 +855,8 @@ function CompareDashboard() {
       label: inc?.label ?? exp?.label ?? month,
       incomeTotal,
       feeTotal,
+      rawFeeTotal,
+      thaiChuayThaiTotal,
       rawBusinessExpense,
       totalStoreExpense,
       storeProfit,
@@ -857,7 +864,7 @@ function CompareDashboard() {
     };
   });
 
-  // กราฟรายวัน 7 วันล่าสุด: รวมค่าคอมเข้าไปในแท่งรายจ่ายร้านด้วย
+  // กราฟรายวัน 7 วันล่าสุด: รวมค่าคอมสุทธิเข้าไปในแท่งรายจ่ายร้านด้วย
   const expenseDailyWithFee: DailySale[] = (safeIncomeTrends.dailySales ?? []).map((incDay) => {
     const expDay = (safeExpenseTrends.dailyExpenses ?? []).find((d) => d.date === incDay.date);
     return {
@@ -891,14 +898,15 @@ function CompareDashboard() {
         lastMonthSamePeriod: lastMonthBusinessExpense,
         byCategoryAllTime: businessAllTimeByCategory,
         dailyLast7Days: expenseDailyWithFee,
-        commissionFee: {
+        netCommissionFee: {
           today: todayFee,
           thisWeek: weekFee,
           lastWeek: lastWeekFee,
           thisMonth: monthFee,
           lastMonthSamePeriod: lastMonthFee,
+          thisMonthThaiChuayThaiDeducted: safeIncomeTrends.thisMonthThaiChuayThai ?? 0,
         },
-        note: "ยอดรายจ่ายร้านทั้งหมดนี้ไม่รวมหมวด ส่วนตัว แต่รวมค่าคอมมิชชั่นจากตารางกระทบยอดแล้ว",
+        note: "ยอดรายจ่ายร้านทั้งหมดนี้ไม่รวมหมวด ส่วนตัว และค่าคอมมิชชั่นได้หักยอดเงินโอนโครงการไทยช่วยไทยออกให้แล้ว",
       },
       personalExpense: {
         today: personalToday,
@@ -920,7 +928,9 @@ function CompareDashboard() {
         label: m.label,
         income: m.incomeTotal,
         storeExpenseWithoutFee: m.rawBusinessExpense,
-        commissionFee: m.feeTotal,
+        rawAppFeeBeforeThaiChuayThai: m.rawFeeTotal,
+        thaiChuayThaiReceived: m.thaiChuayThaiTotal,
+        netCommissionFee: m.feeTotal,
         totalStoreExpense: m.totalStoreExpense,
         storeProfit: m.storeProfit,
         personalExpense: m.personalTotal,
@@ -1006,7 +1016,7 @@ function CompareDashboard() {
         </div>
       </div>
 
-      <Section icon="📊" title="รายรับ-รายจ่ายร้าน 7 วันล่าสุด" subtitle="ไม่รวมส่วนตัว · รวมค่าคอมเดลิเวอรี่แล้ว">
+      <Section icon="📊" title="รายรับ-รายจ่ายร้าน 7 วันล่าสุด" subtitle="ไม่รวมส่วนตัว · รวมค่าคอมสุทธิแล้ว">
         <CompareBarChart incomeDays={safeIncomeTrends.dailySales} expenseDays={expenseDailyWithFee} />
         <div className="mt-3 flex gap-3">
           <CompareCard
@@ -1041,7 +1051,7 @@ function CompareDashboard() {
       <Section
         icon="📅"
         title="สรุปย้อนหลัง 6 เดือน"
-        subtitle="เรียงจากเดือนล่าสุดลงไป (รายจ่ายร้านรวมค่าคอมแล้ว · แยกส่วนตัวไว้ต่างหาก)"
+        subtitle="เรียงจากเดือนล่าสุดลงไป (หักยอดไทยช่วยไทยออกจากค่าคอมแล้ว · แยกส่วนตัวไว้ต่างหาก)"
       >
         {sixMonthsSummary.length === 0 && <Empty />}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1117,8 +1127,15 @@ function CompareDashboard() {
                       {m.totalStoreExpense.toLocaleString()}
                     </div>
                     {m.feeTotal > 0 && (
-                      <div style={{ fontSize: 9.5, color: "#3A2A18", opacity: 0.45 }}>
-                        ค่าคอม {m.feeTotal.toLocaleString()}
+                      <div style={{ fontSize: 9.5, color: "#3A2A18", opacity: 0.5 }}>
+                        ค่าคอมสุทธิ {m.feeTotal.toLocaleString()}
+                      </div>
+                    )}
+                    {m.thaiChuayThaiTotal > 0 && (
+                      <div style={{ fontSize: 9, color: "#2563EB", opacity: 0.8 }}>
+                        {m.rawFeeTotal > 0
+                          ? `หักไทยช่วยไทย ${m.thaiChuayThaiTotal.toLocaleString()}`
+                          : `ไทยช่วยไทย ${m.thaiChuayThaiTotal.toLocaleString()}`}
                       </div>
                     )}
                   </div>
@@ -1155,7 +1172,7 @@ function CompareDashboard() {
         ⬇️ ดาวน์โหลดข้อมูล (ไปคุยกับ Claude)
       </button>
       <p style={{ marginTop: 8, fontSize: 11, color: "#3A2A18", opacity: 0.4, textAlign: "center" }}>
-        ได้ไฟล์ .json สรุปรายรับ-รายจ่าย-กำไร + ย้อนหลัง 6 เดือน (แยกส่วนตัวให้แล้ว)
+        ได้ไฟล์ .json สรุปรายรับ-รายจ่าย-กำไร + ย้อนหลัง 6 เดือน (หักไทยช่วยไทยและแยกส่วนตัวให้แล้ว)
       </p>
     </div>
   );
