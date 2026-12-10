@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
+export const revalidate = 0;
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -20,7 +22,6 @@ type OrderTrendRow = {
   fee: number | null;
 };
 
-// แปลงเวลาปัจจุบัน (utc ms) ให้ได้ ปี/เดือน/วัน ตามเวลากรุงเทพ
 function getBangkokYMD(utcMs: number) {
   const bkk = new Date(utcMs + BANGKOK_OFFSET_MS);
   return {
@@ -30,12 +31,10 @@ function getBangkokYMD(utcMs: number) {
   };
 }
 
-// เวลาเริ่มต้นของวันนั้นๆ (เที่ยงคืนตามเวลากรุงเทพ) แปลงกลับเป็น utc ms
 function startOfBangkokDayUtcMs(y: number, m: number, d: number) {
   return Date.UTC(y, m, d) - BANGKOK_OFFSET_MS;
 }
 
-// ถอยหลัง n เดือนจาก ปี/เดือน ที่กำหนด (จัดการข้ามปีให้ด้วย)
 function shiftMonth(y: number, m: number, delta: number) {
   const total = y * 12 + m + delta;
   const ny = Math.floor(total / 12);
@@ -43,7 +42,6 @@ function shiftMonth(y: number, m: number, delta: number) {
   return { y: ny, m: nm };
 }
 
-// จำนวนวันในเดือนนั้นๆ (m คือ 0-11)
 function daysInMonth(y: number, m: number) {
   return new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
 }
@@ -58,9 +56,15 @@ function pctChange(current: number, previous: number): number | null {
 }
 
 export async function GET() {
+  // บังคับไม่ให้ Next.js แคชการดึงข้อมูลจาก Supabase ทุกครั้ง
   const supabaseAdmin = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL as string,
-    process.env.SUPABASE_SERVICE_ROLE_KEY as string
+    process.env.SUPABASE_SERVICE_ROLE_KEY as string,
+    {
+      global: {
+        fetch: (url, options) => fetch(url, { ...options, cache: "no-store" }),
+      },
+    }
   );
 
   const nowMs = Date.now();
@@ -69,13 +73,11 @@ export async function GET() {
   const tomorrowStartMs = todayStartMs + DAY_MS;
 
   const prevMonth = shiftMonth(today.y, today.m, -1);
-  // ดึงย้อนหลัง 6 เดือน (เดือนนี้ + 5 เดือนก่อนหน้า) เพื่อใช้ทำสรุป 6 เดือนในหน้าเปรียบเทียบด้วย
   const start5MonthsAgo = shiftMonth(today.y, today.m, -5);
   const fetchStartMs = startOfBangkokDayUtcMs(start5MonthsAgo.y, start5MonthsAgo.m, 1);
   const fetchStartIso = new Date(fetchStartMs).toISOString();
   const tomorrowStartIso = new Date(tomorrowStartMs).toISOString();
 
-  // แบ่งหน้าดึงทีละ 1,000 แถว เพื่อไม่ให้ออเดอร์ย้อนหลัง 6 เดือนถูกตัดหาย
   const orders: OrderTrendRow[] = [];
   const PAGE_SIZE = 1000;
   for (let from = 0; ; from += PAGE_SIZE) {
@@ -96,7 +98,6 @@ export async function GET() {
     if (batch.length < PAGE_SIZE) break;
   }
 
-  // รวมยอดขาย + ค่าคอมมิชชั่น แยกตามวัน และแยกตามเดือน (ตามเวลากรุงเทพ)
   const dailyTotals = new Map<string, number>();
   const dailyFees = new Map<string, number>();
   const monthlyIncome = new Map<string, number>();
@@ -119,7 +120,6 @@ export async function GET() {
     monthlyOrderCount.set(ymKey, (monthlyOrderCount.get(ymKey) ?? 0) + 1);
   }
 
-  // สร้างกราฟยอดขายย้อนหลัง 7 วัน (เก่าสุด -> วันนี้) พร้อมค่าคอมรายวัน
   const dailySales: { date: string; label: string; total: number; fee: number }[] = [];
   for (let offset = 6; offset >= 0; offset--) {
     const dayStartMs = todayStartMs - offset * DAY_MS;
@@ -137,7 +137,6 @@ export async function GET() {
   const thisWeekTotal = dailySales.reduce((sum, day) => sum + day.total, 0);
   const todayFee = dailyFees.get(`${today.y}-${today.m}-${today.d}`) ?? 0;
 
-  // ยอดขายแยกตามช่องทาง ของสัปดาห์นี้ (7 วันล่าสุด) และเดือนนี้ (วันที่ 1 ถึงวันนี้)
   const weekStartMs = todayStartMs - 6 * DAY_MS;
   const monthStartMs = startOfBangkokDayUtcMs(today.y, today.m, 1);
   const weekByChannel: Record<string, number> = {};
@@ -159,7 +158,6 @@ export async function GET() {
     }
   }
 
-  // สัปดาห์ก่อนหน้า (วันที่ 8-14 วันก่อนวันนี้)
   let lastWeekTotal = 0;
   let lastWeekFee = 0;
   for (let offset = 13; offset >= 7; offset--) {
@@ -170,7 +168,6 @@ export async function GET() {
     lastWeekFee += dailyFees.get(key) ?? 0;
   }
 
-  // เดือนนี้ (วันที่ 1 ถึงวันนี้) เทียบกับเดือนก่อนหน้าช่วงจำนวนวันเท่ากัน
   let thisMonthTotal = 0;
   let lastMonthSamePeriodTotal = 0;
   let lastMonthSamePeriodFee = 0;
@@ -188,7 +185,6 @@ export async function GET() {
     }
   }
 
-  // สรุปรายเดือนย้อนหลัง 6 เดือน (เดือนล่าสุดขึ้นก่อน)
   const monthlyHistory: {
     month: string;
     label: string;
@@ -209,22 +205,29 @@ export async function GET() {
     });
   }
 
-  return NextResponse.json({
-    dailySales,
-    thisWeekTotal,
-    lastWeekTotal,
-    weekChangePct: pctChange(thisWeekTotal, lastWeekTotal),
-    thisMonthTotal,
-    lastMonthSamePeriodTotal,
-    monthChangePct: pctChange(thisMonthTotal, lastMonthSamePeriodTotal),
-    monthCompareDayCount: lastMonthDayCap,
-    weekByChannel,
-    monthByChannel,
-    todayFee,
-    thisWeekFee,
-    lastWeekFee,
-    thisMonthFee,
-    lastMonthSamePeriodFee,
-    monthlyHistory,
-  });
+  return NextResponse.json(
+    {
+      dailySales,
+      thisWeekTotal,
+      lastWeekTotal,
+      weekChangePct: pctChange(thisWeekTotal, lastWeekTotal),
+      thisMonthTotal,
+      lastMonthSamePeriodTotal,
+      monthChangePct: pctChange(thisMonthTotal, lastMonthSamePeriodTotal),
+      monthCompareDayCount: lastMonthDayCap,
+      weekByChannel,
+      monthByChannel,
+      todayFee,
+      thisWeekFee,
+      lastWeekFee,
+      thisMonthFee,
+      lastMonthSamePeriodFee,
+      monthlyHistory,
+    },
+    {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    }
+  );
 }
