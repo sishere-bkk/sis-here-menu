@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
+export const revalidate = 0;
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -56,9 +58,15 @@ function labelTh(dateStr: string): string {
 }
 
 export async function GET() {
+  // บังคับไม่ให้ Next.js แคชการดึงข้อมูลจาก Supabase ทุกครั้ง
   const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    {
+      global: {
+        fetch: (url, options) => fetch(url, { ...options, cache: "no-store" }),
+      },
+    }
   );
 
   const nowMs = Date.now();
@@ -89,7 +97,10 @@ export async function GET() {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
-    const batch = (data ?? []) as ExpenseRow[];
+    const batch = ((data ?? []) as ExpenseRow[]).map((r) => ({
+      ...r,
+      expense_date: String(r.expense_date ?? "").slice(0, 10),
+    }));
     allRows.push(...batch);
     if (batch.length < PAGE_SIZE) break;
   }
@@ -198,21 +209,28 @@ export async function GET() {
     });
   }
 
-  return NextResponse.json({
-    dailyExpenses,
-    thisWeekTotal,
-    lastWeekTotal,
-    weekChangePct,
-    thisMonthTotal,
-    lastMonthSamePeriodTotal,
-    monthChangePct,
-    monthCompareDayCount: lastMonthDayCap,
-    weekByCategory,
-    monthByCategory,
-    personalTodayTotal,
-    personalThisWeekTotal,
-    personalThisMonthTotal,
-    personalLastMonthTotal,
-    monthlyHistory,
-  });
+  return NextResponse.json(
+    {
+      dailyExpenses,
+      thisWeekTotal,
+      lastWeekTotal,
+      weekChangePct,
+      thisMonthTotal,
+      lastMonthSamePeriodTotal,
+      monthChangePct,
+      monthCompareDayCount: lastMonthDayCap,
+      weekByCategory,
+      monthByCategory,
+      personalTodayTotal,
+      personalThisWeekTotal,
+      personalThisMonthTotal,
+      personalLastMonthTotal,
+      monthlyHistory,
+    },
+    {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    }
+  );
 }
