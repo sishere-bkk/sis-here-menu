@@ -22,6 +22,12 @@ type OrderTrendRow = {
   fee: number | null;
 };
 
+type ThaiChuayThaiRow = {
+  id: string;
+  entry_date: string;
+  amount: number | string | null;
+};
+
 function getBangkokYMD(utcMs: number) {
   const bkk = new Date(utcMs + BANGKOK_OFFSET_MS);
   return {
@@ -50,6 +56,10 @@ function formatYM(y: number, m: number) {
   return `${y}-${String(m + 1).padStart(2, "0")}`;
 }
 
+function formatYMD(y: number, m: number, d: number) {
+  return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
 function pctChange(current: number, previous: number): number | null {
   if (previous === 0) return current === 0 ? 0 : null;
   return ((current - previous) / previous) * 100;
@@ -69,15 +79,18 @@ export async function GET() {
 
   const nowMs = Date.now();
   const today = getBangkokYMD(nowMs);
+  const todayStr = formatYMD(today.y, today.m, today.d);
   const todayStartMs = startOfBangkokDayUtcMs(today.y, today.m, today.d);
   const tomorrowStartMs = todayStartMs + DAY_MS;
 
   const prevMonth = shiftMonth(today.y, today.m, -1);
   const start5MonthsAgo = shiftMonth(today.y, today.m, -5);
+  const fetchStartDateStr = formatYMD(start5MonthsAgo.y, start5MonthsAgo.m, 1);
   const fetchStartMs = startOfBangkokDayUtcMs(start5MonthsAgo.y, start5MonthsAgo.m, 1);
   const fetchStartIso = new Date(fetchStartMs).toISOString();
   const tomorrowStartIso = new Date(tomorrowStartMs).toISOString();
 
+  // 1) ดึงออเดอร์ที่รับเงินแล้ว ย้อนหลัง 6 เดือน (แบ่งหน้าทีละ 1,000 แถว)
   const orders: OrderTrendRow[] = [];
   const PAGE_SIZE = 1000;
   for (let from = 0; ; from += PAGE_SIZE) {
@@ -98,10 +111,30 @@ export async function GET() {
     if (batch.length < PAGE_SIZE) break;
   }
 
+  // 2) ดึงยอดเงินโครงการ "ไทยช่วยไทย" ย้อนหลัง 6 เดือน เพื่อนำไปหักออกจากค่าคอมเดลิเวอรี่
+  const tctRows: ThaiChuayThaiRow[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin
+      .from("thai_chuay_thai_log")
+      .select("id, entry_date, amount")
+      .gte("entry_date", fetchStartDateStr)
+      .lte("entry_date", todayStr)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    const batch = (data ?? []) as ThaiChuayThaiRow[];
+    tctRows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+
+  // รวมยอดขาย + ค่าคอมดิบจาก orders แยกตามวันและเดือน
   const dailyTotals = new Map<string, number>();
-  const dailyFees = new Map<string, number>();
+  const dailyRawFees = new Map<string, number>();
   const monthlyIncome = new Map<string, number>();
-  const monthlyFee = new Map<string, number>();
+  const monthlyRawFee = new Map<string, number>();
   const monthlyOrderCount = new Map<string, number>();
 
   for (const o of orders) {
@@ -113,36 +146,64 @@ export async function GET() {
     const fee = Number(o.fee ?? 0);
 
     dailyTotals.set(dayKey, (dailyTotals.get(dayKey) ?? 0) + amount);
-    dailyFees.set(dayKey, (dailyFees.get(dayKey) ?? 0) + fee);
+    dailyRawFees.set(dayKey, (dailyRawFees.get(dayKey) ?? 0) + fee);
 
     monthlyIncome.set(ymKey, (monthlyIncome.get(ymKey) ?? 0) + amount);
-    monthlyFee.set(ymKey, (monthlyFee.get(ymKey) ?? 0) + fee);
+    monthlyRawFee.set(ymKey, (monthlyRawFee.get(ymKey) ?? 0) + fee);
     monthlyOrderCount.set(ymKey, (monthlyOrderCount.get(ymKey) ?? 0) + 1);
   }
 
+  // รวมยอดเงินโอน "ไทยช่วยไทย" แยกตามวันและเดือน
+  const dailyTct = new Map<string, number>();
+  const monthlyTct = new Map<string, number>();
+  for (const r of tctRows) {
+    const dateStr = String(r.entry_date ?? "").slice(0, 10);
+    const parts = dateStr.split("-");
+    if (parts.length !== 3) continue;
+    const y = Number(parts[0]);
+    const m = Number(parts[1]) - 1;
+    const d = Number(parts[2]);
+    if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) continue;
+    const dayKey = `${y}-${m}-${d}`;
+    const ymKey = formatYM(y, m);
+    const amount = Number(r.amount ?? 0);
+
+    dailyTct.set(dayKey, (dailyTct.get(dayKey) ?? 0) + amount);
+    monthlyTct.set(ymKey, (monthlyTct.get(ymKey) ?? 0) + amount);
+  }
+
+  // กราฟ 7 วันล่าสุด (ค่าคอมสุทธิรายวัน = max(0, ค่าคอมดิบ - ไทยช่วยไทย))
   const dailySales: { date: string; label: string; total: number; fee: number }[] = [];
+  let rawThisWeekFee = 0;
+  let thisWeekTct = 0;
   for (let offset = 6; offset >= 0; offset--) {
     const dayStartMs = todayStartMs - offset * DAY_MS;
     const { y, m, d } = getBangkokYMD(dayStartMs);
     const key = `${y}-${m}-${d}`;
     const weekday = new Date(Date.UTC(y, m, d)).getUTCDay();
+    const dayRawFee = dailyRawFees.get(key) ?? 0;
+    const dayTct = dailyTct.get(key) ?? 0;
+    rawThisWeekFee += dayRawFee;
+    thisWeekTct += dayTct;
     dailySales.push({
-      date: `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+      date: formatYMD(y, m, d),
       label: THAI_DAY_LABELS[weekday],
       total: dailyTotals.get(key) ?? 0,
-      fee: dailyFees.get(key) ?? 0,
+      fee: Math.max(0, dayRawFee - dayTct),
     });
   }
 
   const thisWeekTotal = dailySales.reduce((sum, day) => sum + day.total, 0);
-  const todayFee = dailyFees.get(`${today.y}-${today.m}-${today.d}`) ?? 0;
+  const todayKey = `${today.y}-${today.m}-${today.d}`;
+  const todayFee = Math.max(0, (dailyRawFees.get(todayKey) ?? 0) - (dailyTct.get(todayKey) ?? 0));
+  const thisWeekFee = Math.max(0, rawThisWeekFee - thisWeekTct);
 
+  // ยอดขายแยกช่องทาง สัปดาห์นี้ & เดือนนี้
   const weekStartMs = todayStartMs - 6 * DAY_MS;
   const monthStartMs = startOfBangkokDayUtcMs(today.y, today.m, 1);
   const weekByChannel: Record<string, number> = {};
   const monthByChannel: Record<string, number> = {};
-  let thisWeekFee = 0;
-  let thisMonthFee = 0;
+  let rawThisMonthFee = 0;
   for (const o of orders) {
     const createdMs = new Date(o.created_at).getTime();
     const ch = o.channel ?? "online_menu";
@@ -150,28 +211,35 @@ export async function GET() {
     const fee = Number(o.fee ?? 0);
     if (createdMs >= weekStartMs) {
       weekByChannel[ch] = (weekByChannel[ch] ?? 0) + amount;
-      thisWeekFee += fee;
     }
     if (createdMs >= monthStartMs) {
       monthByChannel[ch] = (monthByChannel[ch] ?? 0) + amount;
-      thisMonthFee += fee;
+      rawThisMonthFee += fee;
     }
   }
 
+  // สัปดาห์ก่อนหน้า (วันที่ 8-14 วันก่อนวันนี้)
   let lastWeekTotal = 0;
-  let lastWeekFee = 0;
+  let rawLastWeekFee = 0;
+  let lastWeekTct = 0;
   for (let offset = 13; offset >= 7; offset--) {
     const dayStartMs = todayStartMs - offset * DAY_MS;
     const { y, m, d } = getBangkokYMD(dayStartMs);
     const key = `${y}-${m}-${d}`;
     lastWeekTotal += dailyTotals.get(key) ?? 0;
-    lastWeekFee += dailyFees.get(key) ?? 0;
+    rawLastWeekFee += dailyRawFees.get(key) ?? 0;
+    lastWeekTct += dailyTct.get(key) ?? 0;
   }
+  const lastWeekFee = Math.max(0, rawLastWeekFee - lastWeekTct);
 
+  // เดือนนี้ (วันที่ 1 ถึงวันนี้) เทียบกับเดือนก่อนหน้าช่วงจำนวนวันเท่ากัน
   let thisMonthTotal = 0;
   let lastMonthSamePeriodTotal = 0;
-  let lastMonthSamePeriodFee = 0;
+  let rawLastMonthSamePeriodFee = 0;
+  let thisMonthTct = 0;
+  let lastMonthSamePeriodTct = 0;
   const lastMonthDayCap = Math.min(today.d, daysInMonth(prevMonth.y, prevMonth.m));
+
   for (const [key, amount] of dailyTotals.entries()) {
     const [yStr, mStr, dStr] = key.split("-");
     const y = Number(yStr);
@@ -181,26 +249,48 @@ export async function GET() {
       thisMonthTotal += amount;
     } else if (y === prevMonth.y && m === prevMonth.m && d <= lastMonthDayCap) {
       lastMonthSamePeriodTotal += amount;
-      lastMonthSamePeriodFee += dailyFees.get(key) ?? 0;
+      rawLastMonthSamePeriodFee += dailyRawFees.get(key) ?? 0;
+    }
+  }
+  for (const [key, amount] of dailyTct.entries()) {
+    const [yStr, mStr, dStr] = key.split("-");
+    const y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    if (y === today.y && m === today.m && d <= today.d) {
+      thisMonthTct += amount;
+    } else if (y === prevMonth.y && m === prevMonth.m && d <= lastMonthDayCap) {
+      lastMonthSamePeriodTct += amount;
     }
   }
 
+  const thisMonthFee = Math.max(0, rawThisMonthFee - thisMonthTct);
+  const lastMonthSamePeriodFee = Math.max(0, rawLastMonthSamePeriodFee - lastMonthSamePeriodTct);
+
+  // สรุปรายเดือนย้อนหลัง 6 เดือน (เดือนล่าสุดขึ้นก่อน) พร้อมหักไทยช่วยไทยออกจากค่าคอม
   const monthlyHistory: {
     month: string;
     label: string;
     incomeTotal: number;
     feeTotal: number;
+    rawFeeTotal: number;
+    thaiChuayThaiTotal: number;
     orderCount: number;
   }[] = [];
 
   for (let delta = 0; delta >= -5; delta--) {
     const { y, m } = shiftMonth(today.y, today.m, delta);
     const month = formatYM(y, m);
+    const rawFeeTotal = monthlyRawFee.get(month) ?? 0;
+    const thaiChuayThaiTotal = monthlyTct.get(month) ?? 0;
+    const feeTotal = Math.max(0, rawFeeTotal - thaiChuayThaiTotal);
     monthlyHistory.push({
       month,
       label: `${THAI_MONTH_SHORT[m]} ${y}`,
       incomeTotal: monthlyIncome.get(month) ?? 0,
-      feeTotal: monthlyFee.get(month) ?? 0,
+      feeTotal,
+      rawFeeTotal,
+      thaiChuayThaiTotal,
       orderCount: monthlyOrderCount.get(month) ?? 0,
     });
   }
@@ -222,6 +312,7 @@ export async function GET() {
       lastWeekFee,
       thisMonthFee,
       lastMonthSamePeriodFee,
+      thisMonthThaiChuayThai: thisMonthTct,
       monthlyHistory,
     },
     {
