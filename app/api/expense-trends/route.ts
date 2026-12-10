@@ -3,75 +3,199 @@ import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PERSONAL_CATEGORY = "ส่วนตัว";
+const THAI_MONTH_SHORT = [
+  "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
+  "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.",
+];
 
-function todayBangkok(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date());
+type ExpenseRow = {
+  id: number;
+  amount: number | string;
+  category: string;
+  expense_date: string;
+};
+
+function getBangkokYMD(utcMs: number) {
+  const bkk = new Date(utcMs + BANGKOK_OFFSET_MS);
+  return {
+    y: bkk.getUTCFullYear(),
+    m: bkk.getUTCMonth(), // 0-11
+    d: bkk.getUTCDate(),
+  };
 }
 
-function daysAgoBangkok(n: number): string {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - n);
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(d);
+function formatYMD(y: number, m: number, d: number): string {
+  return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+function formatYM(y: number, m: number): string {
+  return `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+
+function shiftMonth(y: number, m: number, delta: number) {
+  const total = y * 12 + m + delta;
+  const ny = Math.floor(total / 12);
+  const nm = ((total % 12) + 12) % 12;
+  return { y: ny, m: nm };
+}
+
+function daysInMonth(y: number, m: number): number {
+  return new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
 }
 
 function labelTh(dateStr: string): string {
   const d = new Date(dateStr + "T12:00:00+07:00");
-  return new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short" }).format(d);
+  return new Intl.DateTimeFormat("th-TH", {
+    timeZone: "Asia/Bangkok",
+    day: "numeric",
+    month: "short",
+  }).format(d);
 }
 
 export async function GET() {
-  const today = todayBangkok();
-  const monthPrefix = today.slice(0, 7);
-  const lastMonthDate = new Date(today + "T12:00:00+07:00");
-  lastMonthDate.setMonth(lastMonthDate.getMonth() - 1);
-  const lastMonthPrefix = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" })
-    .format(lastMonthDate)
-    .slice(0, 7);
-  const dayOfMonth = Number(today.slice(8, 10));
+  const supabase = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!
+  );
 
-  const from40 = daysAgoBangkok(40);
-  const { data: rows, error } = await supabase
-    .from("expenses")
-    .select("amount, category, expense_date")
-    .gte("expense_date", from40)
-    .lte("expense_date", today);
+  const nowMs = Date.now();
+  const today = getBangkokYMD(nowMs);
+  const todayStr = formatYMD(today.y, today.m, today.d);
+  const todayStartMs = Date.UTC(today.y, today.m, today.d) - BANGKOK_OFFSET_MS;
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  const allRows = rows ?? [];
+  const monthPrefix = formatYM(today.y, today.m);
+  const prevMonth = shiftMonth(today.y, today.m, -1);
+  const lastMonthPrefix = formatYM(prevMonth.y, prevMonth.m);
+  const lastMonthDayCap = Math.min(today.d, daysInMonth(prevMonth.y, prevMonth.m));
 
-  const last7Dates = Array.from({ length: 7 }, (_, i) => daysAgoBangkok(6 - i));
-  const dailyExpenses = last7Dates.map((date) => ({
+  // ดึงย้อนหลัง 6 เดือน (เดือนนี้ + 5 เดือนก่อนหน้า) แบบแบ่งหน้า กันกรณีแถวเกิน 1,000
+  const start5MonthsAgo = shiftMonth(today.y, today.m, -5);
+  const fromDate = formatYMD(start5MonthsAgo.y, start5MonthsAgo.m, 1);
+
+  const allRows: ExpenseRow[] = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("expenses")
+      .select("id, amount, category, expense_date")
+      .gte("expense_date", fromDate)
+      .lte("expense_date", todayStr)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    const batch = (data ?? []) as ExpenseRow[];
+    allRows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+
+  // แยกรายจ่ายร้าน กับ หมวดส่วนตัว ออกจากกันตั้งแต่ต้นทาง
+  const businessRows = allRows.filter((r) => r.category !== PERSONAL_CATEGORY);
+  const personalRows = allRows.filter((r) => r.category === PERSONAL_CATEGORY);
+
+  const dateOffsetStr = (daysBack: number) => {
+    const { y, m, d } = getBangkokYMD(todayStartMs - daysBack * DAY_MS);
+    return formatYMD(y, m, d);
+  };
+
+  const thisWeekDates = Array.from({ length: 7 }, (_, i) => dateOffsetStr(6 - i));
+  const lastWeekDates = Array.from({ length: 7 }, (_, i) => dateOffsetStr(13 - i));
+  const thisWeekSet = new Set(thisWeekDates);
+  const lastWeekSet = new Set(lastWeekDates);
+
+  // รายจ่ายร้าน 7 วันล่าสุด (ไม่รวมส่วนตัว)
+  const dailyExpenses = thisWeekDates.map((date) => ({
     date,
     label: labelTh(date),
-    total: allRows.filter((r) => r.expense_date === date).reduce((s, r) => s + Number(r.amount), 0),
+    total: businessRows
+      .filter((r) => r.expense_date === date)
+      .reduce((s, r) => s + Number(r.amount), 0),
   }));
 
-  const thisWeekDates = last7Dates;
-  const lastWeekDates = Array.from({ length: 7 }, (_, i) => daysAgoBangkok(13 - i));
-  const thisWeekTotal = allRows.filter((r) => thisWeekDates.includes(r.expense_date)).reduce((s, r) => s + Number(r.amount), 0);
-  const lastWeekTotal = allRows.filter((r) => lastWeekDates.includes(r.expense_date)).reduce((s, r) => s + Number(r.amount), 0);
-  const weekChangePct = lastWeekTotal > 0 ? ((thisWeekTotal - lastWeekTotal) / lastWeekTotal) * 100 : null;
+  const thisWeekTotal = businessRows
+    .filter((r) => thisWeekSet.has(r.expense_date))
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const lastWeekTotal = businessRows
+    .filter((r) => lastWeekSet.has(r.expense_date))
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const weekChangePct =
+    lastWeekTotal > 0 ? ((thisWeekTotal - lastWeekTotal) / lastWeekTotal) * 100 : null;
 
-  const thisMonthTotal = allRows
+  const thisMonthTotal = businessRows
     .filter((r) => r.expense_date.slice(0, 7) === monthPrefix)
     .reduce((s, r) => s + Number(r.amount), 0);
-  const lastMonthSamePeriodTotal = allRows
-    .filter((r) => r.expense_date.slice(0, 7) === lastMonthPrefix && Number(r.expense_date.slice(8, 10)) <= dayOfMonth)
+  const lastMonthSamePeriodTotal = businessRows
+    .filter(
+      (r) =>
+        r.expense_date.slice(0, 7) === lastMonthPrefix &&
+        Number(r.expense_date.slice(8, 10)) <= lastMonthDayCap
+    )
     .reduce((s, r) => s + Number(r.amount), 0);
   const monthChangePct =
-    lastMonthSamePeriodTotal > 0 ? ((thisMonthTotal - lastMonthSamePeriodTotal) / lastMonthSamePeriodTotal) * 100 : null;
+    lastMonthSamePeriodTotal > 0
+      ? ((thisMonthTotal - lastMonthSamePeriodTotal) / lastMonthSamePeriodTotal) * 100
+      : null;
 
   const weekByCategory: Record<string, number> = {};
-  for (const r of allRows.filter((r) => thisWeekDates.includes(r.expense_date))) {
-    weekByCategory[r.category] = (weekByCategory[r.category] ?? 0) + Number(r.amount);
+  for (const r of businessRows) {
+    if (thisWeekSet.has(r.expense_date)) {
+      weekByCategory[r.category] = (weekByCategory[r.category] ?? 0) + Number(r.amount);
+    }
   }
   const monthByCategory: Record<string, number> = {};
-  for (const r of allRows.filter((r) => r.expense_date.slice(0, 7) === monthPrefix)) {
-    monthByCategory[r.category] = (monthByCategory[r.category] ?? 0) + Number(r.amount);
+  for (const r of businessRows) {
+    if (r.expense_date.slice(0, 7) === monthPrefix) {
+      monthByCategory[r.category] = (monthByCategory[r.category] ?? 0) + Number(r.amount);
+    }
+  }
+
+  // ยอดส่วนตัวแยกต่างหาก
+  const personalTodayTotal = personalRows
+    .filter((r) => r.expense_date === todayStr)
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const personalThisWeekTotal = personalRows
+    .filter((r) => thisWeekSet.has(r.expense_date))
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const personalThisMonthTotal = personalRows
+    .filter((r) => r.expense_date.slice(0, 7) === monthPrefix)
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const personalLastMonthTotal = personalRows
+    .filter((r) => r.expense_date.slice(0, 7) === lastMonthPrefix)
+    .reduce((s, r) => s + Number(r.amount), 0);
+
+  // สรุปรายเดือนย้อนหลัง 6 เดือน (เดือนล่าสุดขึ้นก่อน)
+  const monthlyBusinessMap = new Map<string, number>();
+  const monthlyPersonalMap = new Map<string, number>();
+  for (const r of businessRows) {
+    const ym = r.expense_date.slice(0, 7);
+    monthlyBusinessMap.set(ym, (monthlyBusinessMap.get(ym) ?? 0) + Number(r.amount));
+  }
+  for (const r of personalRows) {
+    const ym = r.expense_date.slice(0, 7);
+    monthlyPersonalMap.set(ym, (monthlyPersonalMap.get(ym) ?? 0) + Number(r.amount));
+  }
+
+  const monthlyHistory: {
+    month: string;
+    label: string;
+    businessTotal: number;
+    personalTotal: number;
+  }[] = [];
+
+  for (let delta = 0; delta >= -5; delta--) {
+    const { y, m } = shiftMonth(today.y, today.m, delta);
+    const month = formatYM(y, m);
+    monthlyHistory.push({
+      month,
+      label: `${THAI_MONTH_SHORT[m]} ${y}`,
+      businessTotal: monthlyBusinessMap.get(month) ?? 0,
+      personalTotal: monthlyPersonalMap.get(month) ?? 0,
+    });
   }
 
   return NextResponse.json({
@@ -82,8 +206,13 @@ export async function GET() {
     thisMonthTotal,
     lastMonthSamePeriodTotal,
     monthChangePct,
-    monthCompareDayCount: dayOfMonth,
+    monthCompareDayCount: lastMonthDayCap,
     weekByCategory,
     monthByCategory,
+    personalTodayTotal,
+    personalThisWeekTotal,
+    personalThisMonthTotal,
+    personalLastMonthTotal,
+    monthlyHistory,
   });
 }
