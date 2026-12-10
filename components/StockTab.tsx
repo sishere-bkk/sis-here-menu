@@ -35,6 +35,36 @@ const LEVELS_RESERVE = ["มีสำรอง", "ไม่มีสำรอง
 const FILTERS = ["ทั้งหมด", "ยังไม่เช็ค", "เฝ้าดู", "ใกล้หมด"] as const;
 type Filter = (typeof FILTERS)[number];
 
+const FILTER_STYLES: Record<
+  Filter,
+  { dotBg: string; dotBorder: string; activeText: string; activeLine: string }
+> = {
+  "ทั้งหมด": {
+    dotBg: "#4ade80",
+    dotBorder: "#16a34a",
+    activeText: "#B85A1F",
+    activeLine: "#E8792F"
+  },
+  "ยังไม่เช็ค": {
+    dotBg: "#d1d5db",
+    dotBorder: "#9ca3af",
+    activeText: "#4b5563",
+    activeLine: "#6b7280"
+  },
+  "เฝ้าดู": {
+    dotBg: "#facc15",
+    dotBorder: "#ca8a04",
+    activeText: "#854d0e",
+    activeLine: "#eab308"
+  },
+  "ใกล้หมด": {
+    dotBg: "#f87171",
+    dotBorder: "#dc2626",
+    activeText: "#b91c1c",
+    activeLine: "#ef4444"
+  }
+};
+
 type StatusColors = { bg: string; border: string; text: string };
 
 function statusColors(status: string): StatusColors {
@@ -240,6 +270,13 @@ export default function StockTab() {
   const lowCount = items.filter((it) => it.status === "ใกล้หมด" || it.status === "หมด").length;
   const uncheckedCount = items.filter((it) => !isCheckedToday(it.last_checked_at)).length;
 
+  const filterCounts: Record<Filter, number> = {
+    "ทั้งหมด": items.length,
+    "ยังไม่เช็ค": uncheckedCount,
+    "เฝ้าดู": watchCount,
+    "ใกล้หมด": lowCount
+  };
+
   const visibleItems = items.filter((it) => {
     if (activeCategory !== "ทั้งหมด" && it.category !== activeCategory) return false;
     if (activeFilter === "ยังไม่เช็ค" && isCheckedToday(it.last_checked_at)) return false;
@@ -254,58 +291,70 @@ export default function StockTab() {
 
   return (
     <div>
-      {/* แถบกรอง: ทั้งหมด / ยังไม่เช็ค / เฝ้าดู (สีเหลือง) / ใกล้หมด */}
+      {/* แถบกรอง 4 ช่องเท่ากัน สมมาตรเต็มความกว้างจอ พร้อมจุดสีทุกหัวข้อ */}
       <div
         style={{
-          display: "flex",
-          gap: 4,
+          display: "grid",
+          gridTemplateColumns: "repeat(4, 1fr)",
+          gap: 2,
           marginBottom: 16,
-          borderBottom: "1px solid #E8792F1A",
-          overflowX: "auto"
+          borderBottom: "1px solid #E8792F22"
         }}
       >
         {FILTERS.map((f) => {
           const isActive = activeFilter === f;
-          const isWatch = f === "เฝ้าดู";
+          const st = FILTER_STYLES[f];
+          const count = filterCounts[f];
           return (
             <button
               key={f}
               onClick={() => setActiveFilter(f)}
               style={{
-                display: "inline-flex",
+                display: "flex",
+                flexDirection: "column",
                 alignItems: "center",
-                gap: 5,
-                whiteSpace: "nowrap",
-                flexShrink: 0,
-                padding: "10px 8px",
-                fontSize: 13,
-                fontWeight: 600,
-                color: isActive ? (isWatch ? "#854d0e" : "#B85A1F") : "#3A2A1866",
+                justifyContent: "center",
+                gap: 2,
+                padding: "8px 2px 9px",
                 background: "none",
                 border: "none",
                 borderBottomWidth: 3,
                 borderBottomStyle: "solid",
-                borderBottomColor: isActive ? (isWatch ? "#eab308" : "#E8792F") : "transparent"
+                borderBottomColor: isActive ? st.activeLine : "transparent",
+                color: isActive ? st.activeText : "#3A2A1877"
               }}
             >
-              {isWatch && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  whiteSpace: "nowrap"
+                }}
+              >
                 <span
                   style={{
                     display: "inline-block",
                     width: 8,
                     height: 8,
                     borderRadius: 9999,
-                    backgroundColor: "#facc15",
-                    border: "1px solid #ca8a04",
+                    backgroundColor: st.dotBg,
+                    border: `1px solid ${st.dotBorder}`,
                     flexShrink: 0
                   }}
                 />
-              )}
-              <span>
-                {f}
-                {f === "ยังไม่เช็ค" && uncheckedCount > 0 ? ` (${uncheckedCount})` : ""}
-                {f === "เฝ้าดู" && watchCount > 0 ? ` (${watchCount})` : ""}
-                {f === "ใกล้หมด" && lowCount > 0 ? ` (${lowCount})` : ""}
+                <span>{f}</span>
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: isActive ? 700 : 500,
+                  opacity: isActive ? 0.95 : 0.65
+                }}
+              >
+                ({count})
               </span>
             </button>
           );
