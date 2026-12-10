@@ -32,7 +32,7 @@ const CATEGORY_ORDER = [
 
 const LEVELS_STOCK = ["เยอะ", "ครึ่ง", "ใกล้หมด", "หมด"];
 const LEVELS_RESERVE = ["มีสำรอง", "ไม่มีสำรอง", "ใกล้หมด", "หมด"];
-const FILTERS = ["ทั้งหมด", "ยังไม่เช็ค", "ใกล้หมด"] as const;
+const FILTERS = ["ทั้งหมด", "ยังไม่เช็ค", "เฝ้าดู", "ใกล้หมด"] as const;
 type Filter = (typeof FILTERS)[number];
 
 type StatusColors = { bg: string; border: string; text: string };
@@ -175,7 +175,7 @@ export default function StockTab() {
       })
     );
 
-    // ยิงไปเซิร์ฟเวอร์เบื้องหลัง — แต่ตอนนี้เช็คผลจริงด้วย ถ้าพลาดจะดีดกลับ + แจ้งเตือน
+    // ยิงไปเซิร์ฟเวอร์เบื้องหลัง — เช็คผลจริงด้วย ถ้าพลาดจะดีดกลับ + แจ้งเตือน
     fetch("/api/stock/update", {
       method: "POST",
       cache: "no-store",
@@ -236,12 +236,14 @@ export default function StockTab() {
     ...CATEGORY_ORDER.filter((c) => items.some((it) => it.category === c))
   ];
 
+  const watchCount = items.filter((it) => it.status === "เฝ้าดู").length;
   const lowCount = items.filter((it) => it.status === "ใกล้หมด" || it.status === "หมด").length;
   const uncheckedCount = items.filter((it) => !isCheckedToday(it.last_checked_at)).length;
 
   const visibleItems = items.filter((it) => {
     if (activeCategory !== "ทั้งหมด" && it.category !== activeCategory) return false;
     if (activeFilter === "ยังไม่เช็ค" && isCheckedToday(it.last_checked_at)) return false;
+    if (activeFilter === "เฝ้าดู" && it.status !== "เฝ้าดู") return false;
     if (activeFilter === "ใกล้หมด" && it.status !== "ใกล้หมด" && it.status !== "หมด") return false;
     return true;
   });
@@ -252,30 +254,62 @@ export default function StockTab() {
 
   return (
     <div>
-      {/* แถบกรอง: ยังไม่เช็ค / ใกล้หมด — ข้อ 5: เว้นระยะห่าง+ขยายพื้นที่กดให้ง่ายขึ้น */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 16, borderBottom: "1px solid #E8792F1A" }}>
-        {FILTERS.map((f) => (
-          <button
-            key={f}
-            onClick={() => setActiveFilter(f)}
-            style={{
-              borderBottom: activeFilter === f ? "3px solid #E8792F" : "3px solid transparent",
-              padding: "10px 12px",
-              fontSize: 14,
-              fontWeight: 600,
-              color: activeFilter === f ? "#B85A1F" : "#3A2A1866",
-              background: "none",
-              border: "none",
-              borderBottomWidth: 3,
-              borderBottomStyle: "solid",
-              borderBottomColor: activeFilter === f ? "#E8792F" : "transparent"
-            }}
-          >
-            {f}
-            {f === "ยังไม่เช็ค" && uncheckedCount > 0 ? ` (${uncheckedCount})` : ""}
-            {f === "ใกล้หมด" && lowCount > 0 ? ` (${lowCount})` : ""}
-          </button>
-        ))}
+      {/* แถบกรอง: ทั้งหมด / ยังไม่เช็ค / เฝ้าดู (สีเหลือง) / ใกล้หมด */}
+      <div
+        style={{
+          display: "flex",
+          gap: 4,
+          marginBottom: 16,
+          borderBottom: "1px solid #E8792F1A",
+          overflowX: "auto"
+        }}
+      >
+        {FILTERS.map((f) => {
+          const isActive = activeFilter === f;
+          const isWatch = f === "เฝ้าดู";
+          return (
+            <button
+              key={f}
+              onClick={() => setActiveFilter(f)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+                padding: "10px 8px",
+                fontSize: 13,
+                fontWeight: 600,
+                color: isActive ? (isWatch ? "#854d0e" : "#B85A1F") : "#3A2A1866",
+                background: "none",
+                border: "none",
+                borderBottomWidth: 3,
+                borderBottomStyle: "solid",
+                borderBottomColor: isActive ? (isWatch ? "#eab308" : "#E8792F") : "transparent"
+              }}
+            >
+              {isWatch && (
+                <span
+                  style={{
+                    display: "inline-block",
+                    width: 8,
+                    height: 8,
+                    borderRadius: 9999,
+                    backgroundColor: "#facc15",
+                    border: "1px solid #ca8a04",
+                    flexShrink: 0
+                  }}
+                />
+              )}
+              <span>
+                {f}
+                {f === "ยังไม่เช็ค" && uncheckedCount > 0 ? ` (${uncheckedCount})` : ""}
+                {f === "เฝ้าดู" && watchCount > 0 ? ` (${watchCount})` : ""}
+                {f === "ใกล้หมด" && lowCount > 0 ? ` (${lowCount})` : ""}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {activeFilter === "ใกล้หมด" && lowCount > 0 && (
@@ -289,7 +323,7 @@ export default function StockTab() {
         </button>
       )}
 
-      {/* แถบหมวดหมู่ — ข้อ 7: ปุ่มใหญ่ขึ้น กดง่ายขึ้น */}
+      {/* แถบหมวดหมู่ */}
       <div
         style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 16 }}
       >
@@ -421,10 +455,7 @@ export default function StockTab() {
                     </button>
                   </div>
                 )}
-
               </div>
-
-
 
               {checked && item.checked_by && (
                 <p
