@@ -1388,10 +1388,10 @@ function DailyBarChart({
           const heightPx = Math.max(6, Math.round((day.total / max) * BAR_AREA_PX));
           const isToday = day.date === today;
           return (
-            <div key={day.date} className="flex flex-1 flex-col items-center" style={{ gap: 4 }}>
+            <div key={day.date} className="flex flex-1 flex-col items-center" style={{ gap: 4, minWidth: 0 }}>
               <span
                 style={{
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: 500,
                   color: "#3A2A18",
                   opacity: 0.65,
@@ -1412,10 +1412,11 @@ function DailyBarChart({
               </div>
               <span
                 style={{
-                  fontSize: 12,
+                  fontSize: 10.5,
                   fontWeight: isToday ? 700 : 400,
                   color: isToday ? todayColor : "#3A2A18",
                   opacity: isToday ? 1 : 0.6,
+                  whiteSpace: "nowrap",
                 }}
               >
                 {day.label}
@@ -1460,7 +1461,7 @@ function CompareBarChart({ incomeDays: incomeDaysProp, expenseDays: expenseDaysP
                 <div style={{ width: 9, height: incomeH, borderRadius: "2px 2px 0 0", backgroundColor: "#0F6B3D" }} />
                 <div style={{ width: 9, height: expenseH, borderRadius: "2px 2px 0 0", backgroundColor: "#8B3A2B" }} />
               </div>
-              <span style={{ fontSize: 10, color: "#3A2A1899" }}>{day.label}</span>
+              <span style={{ fontSize: 10, color: "#3A2A1899", whiteSpace: "nowrap" }}>{day.label}</span>
             </div>
           );
         })}
