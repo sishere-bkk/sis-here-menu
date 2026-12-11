@@ -88,7 +88,7 @@ function getGeminiModel(): string {
   if (explicit) return explicit;
   const legacy = process.env.SLIP_MODEL?.trim();
   if (legacy && legacy.toLowerCase().startsWith("gemini-")) return legacy;
-  return "gemini-2.5-flash";
+  return "gemini-3.5-flash-lite";
 }
 
 function getClaudeModel(): string {
@@ -138,9 +138,9 @@ async function callGeminiWithRetry(
   const generationConfig: Record<string, unknown> = {
     temperature: 0.1,
     responseMimeType: "application/json",
-    maxOutputTokens: 1024,
+    maxOutputTokens: 2048,
   };
-  // ปิด thinking token สำหรับ Gemini 2.5 เพื่อให้ตอบเร็วและไม่กินโควต้า token ของ JSON
+  // ปิด thinking token เฉพาะรุ่น Gemini 2.5 เพื่อให้ตอบเร็วและไม่กินโควต้า token ของ JSON
   if (model.toLowerCase().startsWith("gemini-2.5")) {
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
@@ -194,8 +194,10 @@ async function callGeminiWithRetry(
       };
     }
 
-    const parts: { text?: string }[] = aiData?.candidates?.[0]?.content?.parts ?? [];
+    const parts: { text?: string; thought?: boolean }[] =
+      aiData?.candidates?.[0]?.content?.parts ?? [];
     const rawText = parts
+      .filter((p) => !p?.thought)
       .map((p) => (typeof p?.text === "string" ? p.text : ""))
       .join("")
       .trim();
