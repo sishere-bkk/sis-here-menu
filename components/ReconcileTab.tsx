@@ -738,16 +738,19 @@ export default function ReconcileTab() {
                               }}
                               style={{
                                 flex: 1,
+                                minWidth: 0,
                                 borderRadius: 10,
                                 padding: "8px 6px",
                                 fontSize: 12,
                                 fontWeight: 700,
+                                lineHeight: 1.2,
+                                whiteSpace: "nowrap",
                                 border: selected ? `2px solid ${st.border}` : `1px solid ${st.border}55`,
                                 backgroundColor: selected ? st.bg : st.tint,
                                 color: selected ? st.textOnBg : st.textOnTint,
                               }}
                             >
-                              {selected ? `✓ ${st.label}` : `${st.dot} ${st.label}`}
+                              {selected ? `✓ ${st.label}` : st.label}
                             </button>
                           );
                         })}
@@ -947,7 +950,7 @@ export default function ReconcileTab() {
 
   return (
     <div style={{ maxWidth: 448, paddingBottom: 40 }}>
-      {/* โทนสีตามที่ร้านคุ้นตา: Grab เขียวเข้ม / LINE MAN เขียวสว่าง / ไทยช่วยไทย น้ำเงิน */}
+      {/* โทนสีตามที่ร้านคุ้นตา: Grab เขียวเข้ม / LINE MAN เขียวสว่าง / ไทยช่วยไทย น้ำเงิน (บรรทัดเดียวกะทัดรัด) */}
       <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
         <button
           onClick={() => {
@@ -960,10 +963,13 @@ export default function ReconcileTab() {
           }}
           style={{
             flex: 1,
+            minWidth: 0,
             borderRadius: 9999,
-            padding: "10px 8px",
-            fontSize: 14,
+            padding: "9px 6px",
+            fontSize: 13,
             fontWeight: 700,
+            lineHeight: 1.2,
+            whiteSpace: "nowrap",
             border: "1.5px solid",
             ...(channel === "grab"
               ? {
@@ -978,7 +984,7 @@ export default function ReconcileTab() {
                 }),
           }}
         >
-          {CHANNEL_STYLES.grab.dot} Grab
+          Grab
         </button>
         <button
           onClick={() => {
@@ -990,10 +996,13 @@ export default function ReconcileTab() {
           }}
           style={{
             flex: 1,
+            minWidth: 0,
             borderRadius: 9999,
-            padding: "10px 8px",
-            fontSize: 14,
+            padding: "9px 6px",
+            fontSize: 13,
             fontWeight: 700,
+            lineHeight: 1.2,
+            whiteSpace: "nowrap",
             border: "1.5px solid",
             ...(channel === "lineman"
               ? {
@@ -1008,7 +1017,7 @@ export default function ReconcileTab() {
                 }),
           }}
         >
-          {CHANNEL_STYLES.lineman.dot} LINE MAN
+          LINE MAN
         </button>
         <button
           onClick={() => {
@@ -1017,10 +1026,13 @@ export default function ReconcileTab() {
           }}
           style={{
             flex: 1,
+            minWidth: 0,
             borderRadius: 9999,
-            padding: "10px 8px",
-            fontSize: 14,
+            padding: "9px 6px",
+            fontSize: 13,
             fontWeight: 700,
+            lineHeight: 1.2,
+            whiteSpace: "nowrap",
             border: "1.5px solid",
             ...(channel === "thaichuaythai"
               ? { backgroundColor: "#2563EB", color: "#ffffff", borderColor: "#2563EB" }

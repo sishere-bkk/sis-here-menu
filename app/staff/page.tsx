@@ -527,16 +527,19 @@ export default function StaffPage() {
                     }}
                     style={{
                       flex: 1,
+                      minWidth: 0,
                       borderRadius: 10,
                       padding: "8px 4px",
                       fontSize: 12,
                       fontWeight: 700,
+                      lineHeight: 1.2,
+                      whiteSpace: "nowrap",
                       border: selected ? `2px solid ${st.border}` : `1px solid ${st.border}55`,
                       backgroundColor: selected ? st.bg : st.tint,
                       color: selected ? st.textOnBg : st.textOnTint,
                     }}
                   >
-                    {selected ? `✓ ${st.label}` : `${st.dot} ${st.label}`}
+                    {selected ? `✓ ${st.label}` : st.label}
                   </button>
                 );
               })}
