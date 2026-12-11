@@ -12,7 +12,7 @@ export type ChannelStyle = {
   textOnTint: string;
 };
 
-// สีช่องทางที่แยกขาดจากกันชัดเจน (Grab เขียวเข้ม / LINE MAN น้ำเงินสด / หน้าร้าน น้ำตาลเข้ม)
+// โทนสีช่องทางตามที่ร้านคุ้นตา: Grab เขียวเข้ม / LINE MAN เขียวสว่าง / หน้าร้าน น้ำตาลเข้ม
 export const CHANNEL_STYLES: Record<OrderChannel, ChannelStyle> = {
   grab: {
     id: "grab",
@@ -27,22 +27,22 @@ export const CHANNEL_STYLES: Record<OrderChannel, ChannelStyle> = {
   lineman: {
     id: "lineman",
     label: "LINE MAN",
-    dot: "🔵",
-    bg: "#1D4ED8",
-    tint: "#EFF6FF",
-    border: "#1D4ED8",
+    dot: "💚",
+    bg: "#16A34A",
+    tint: "#ECFDF3",
+    border: "#16A34A",
     textOnBg: "#ffffff",
-    textOnTint: "#1E40AF",
+    textOnTint: "#15803D",
   },
   store: {
     id: "store",
     label: "หน้าร้าน",
-    dot: "🟤",
-    bg: "#5C3A21",
+    dot: "🏠",
+    bg: "#3A2A18",
     tint: "#F5ECE4",
-    border: "#5C3A21",
+    border: "#3A2A18",
     textOnBg: "#FCEFC0",
-    textOnTint: "#4A2E19",
+    textOnTint: "#3A2A18",
   },
   online_menu: {
     id: "online_menu",

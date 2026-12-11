@@ -947,7 +947,7 @@ export default function ReconcileTab() {
 
   return (
     <div style={{ maxWidth: 448, paddingBottom: 40 }}>
-      {/* สีปุ่มแยกขาดจากกันชัดเจน: Grab เขียวเข้ม / LINE MAN น้ำเงินสด / ไทยช่วยไทย ม่วง */}
+      {/* โทนสีตามที่ร้านคุ้นตา: Grab เขียวเข้ม / LINE MAN เขียวสว่าง / ไทยช่วยไทย น้ำเงิน */}
       <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
         <button
           onClick={() => {
@@ -1004,7 +1004,7 @@ export default function ReconcileTab() {
               : {
                   backgroundColor: CHANNEL_STYLES.lineman.tint,
                   color: CHANNEL_STYLES.lineman.textOnTint,
-                  borderColor: "#1D4ED844",
+                  borderColor: "#16A34A44",
                 }),
           }}
         >
@@ -1023,11 +1023,11 @@ export default function ReconcileTab() {
             fontWeight: 700,
             border: "1.5px solid",
             ...(channel === "thaichuaythai"
-              ? { backgroundColor: "#7C3AED", color: "#ffffff", borderColor: "#7C3AED" }
-              : { backgroundColor: "#F5F3FF", color: "#5B21B6", borderColor: "#7C3AED44" }),
+              ? { backgroundColor: "#2563EB", color: "#ffffff", borderColor: "#2563EB" }
+              : { backgroundColor: "#EFF6FF", color: "#1D4ED8", borderColor: "#2563EB44" }),
           }}
         >
-          🟣 ไทยช่วยไทย
+          ไทยช่วยไทย
         </button>
       </div>
 
