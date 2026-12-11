@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { buildExpensesCsv } from "../lib/csvExport";
+import {
+  EXPENSE_CATEGORIES,
+  cleanRecipientName,
+  normalizeRecipientKey,
+} from "../lib/slipParser";
+import type { RememberedRecipient } from "../lib/recipientMemory";
 
 type ExpenseEntry = {
   id: number;
@@ -14,8 +21,14 @@ type ExpenseEntry = {
   created_at: string;
 };
 
-// ต้องตรงกับ CATEGORIES ใน app/api/expenses/upload-slip/route.ts เป๊ะๆ
-const CATEGORIES = ["วัตถุดิบ", "ค่าแรง", "ค่าแก๊ส", "ค่าบรรจุภัณฑ์", "ค่าซ่อมอุปกรณ์", "ค่าเดินทาง", "ส่วนตัว", "อื่นๆ"];
+const CATEGORIES = EXPENSE_CATEGORIES;
+const PERSONAL_CATEGORY = "ส่วนตัว";
+const LOCAL_RECIPIENTS_KEY = "sishere_recipient_memory_v1";
+const MIN_GAP_BETWEEN_SLIPS_MS = 4000;
+const THAI_MONTH_SHORT = [
+  "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
+  "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.",
+];
 
 // เวลาไทย (Bangkok) เสมอ ไม่ใช้ toISOString() เพราะนั่นคือเวลาสากล จะเพี้ยนวันตอนดึก
 function todayBangkok(): string {
@@ -26,6 +39,14 @@ function daysAgoBangkok(n: number): string {
   const d = new Date();
   d.setUTCDate(d.getUTCDate() - n);
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(d);
+}
+
+function monthLabelTh(ym: string): string {
+  const [yStr, mStr] = ym.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr) - 1;
+  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 0 || m > 11) return ym;
+  return `${THAI_MONTH_SHORT[m]} ${y}`;
 }
 
 // ช่องเลือกวันที่ ต้องมีสไตล์พวกนี้ครบ ไม่งั้นบน iPhone กล่องจะล้นจอ
@@ -61,7 +82,8 @@ async function prepareImage(file: File): Promise<{ base64: string; mime: string 
   const readOriginal = (): Promise<{ base64: string; mime: string }> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve({ base64: (reader.result as string).split(",")[1], mime: file.type || "image/jpeg" });
+      reader.onload = () =>
+        resolve({ base64: (reader.result as string).split(",")[1], mime: file.type || "image/jpeg" });
       reader.onerror = () => reject(new Error("อ่านไฟล์ไม่สำเร็จ"));
       reader.readAsDataURL(file);
     });
@@ -98,7 +120,12 @@ function formatRaw(value: number) {
 
 function dayLabelTh(dateStr: string) {
   const d = new Date(dateStr + "T12:00:00+07:00");
-  return new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", weekday: "short", day: "numeric", month: "short" }).format(d);
+  return new Intl.DateTimeFormat("th-TH", {
+    timeZone: "Asia/Bangkok",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  }).format(d);
 }
 
 // เช็กรายการที่วันที่และยอดเงินตรงกับของเดิมที่เคยบันทึกแล้ว (รวมถึงยอดเต็มของบิลที่เคยแบ่งร้าน+ส่วนตัว)
@@ -126,13 +153,85 @@ function findDuplicateEntries(
   });
 }
 
+// อ่าน/เขียนเจ้าประจำสำรองบนเครื่อง (เผื่อกรณีถัง Storage หรือตารางยังไม่พร้อม จะยังจำได้บนมือถือทันที)
+function readLocalRecipients(): RememberedRecipient[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_RECIPIENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is RememberedRecipient =>
+        item &&
+        typeof item.key === "string" &&
+        typeof item.displayName === "string" &&
+        typeof item.category === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalRecipients(list: RememberedRecipient[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LOCAL_RECIPIENTS_KEY, JSON.stringify(list.slice(0, 500)));
+  } catch {
+    // ข้ามถ้าพื้นที่ localStorage เต็ม
+  }
+}
+
+function mergeRecipientLists(
+  serverList: RememberedRecipient[],
+  localList: RememberedRecipient[]
+): RememberedRecipient[] {
+  const map = new Map<string, RememberedRecipient>();
+  for (const item of [...localList, ...serverList]) {
+    const prev = map.get(item.key);
+    if (!prev || item.updatedAt > prev.updatedAt) {
+      map.set(item.key, item);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+}
+
+function findLocalRecipientMatch(
+  list: RememberedRecipient[],
+  recipientName: string | null | undefined
+): RememberedRecipient | null {
+  const cleaned = cleanRecipientName(recipientName);
+  if (!cleaned) return null;
+  const targetKey = normalizeRecipientKey(cleaned);
+  if (!targetKey || targetKey.length < 2) return null;
+  const exact = list.find((r) => r.key === targetKey);
+  if (exact) return exact;
+  if (targetKey.length >= 5) {
+    return (
+      list.find(
+        (r) => r.key.length >= 5 && (targetKey.includes(r.key) || r.key.includes(targetKey))
+      ) ?? null
+    );
+  }
+  return null;
+}
+
 type PendingSlip = {
   amount: number | null;
   date: string | null;
   note: string | null;
+  rawAiNote: string | null;
+  recipientName: string | null;
   suggestedCategory: string | null;
+  matchedRecipient: {
+    key: string;
+    displayName: string;
+    category: string;
+    note: string | null;
+  } | null;
   slipImageUrl: string;
   dateWarning: string | null;
+  aiProvider?: string;
 };
 
 export default function ExpenseTab() {
@@ -140,13 +239,22 @@ export default function ExpenseTab() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
 
+  // --- เจ้าประจำที่ระบบจำไว้ ---
+  const [recipients, setRecipients] = useState<RememberedRecipient[]>([]);
+  const recipientsRef = useRef<RememberedRecipient[]>([]);
+  const [showRecipientsPanel, setShowRecipientsPanel] = useState(false);
+  const [pendingDeleteRecipientKey, setPendingDeleteRecipientKey] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadStatusText, setUploadStatusText] = useState("");
+  const lastUploadStartedAtRef = useRef<number>(0);
 
   // --- คิวอัปโหลดหลายรูปพร้อมกัน ---
   const queueRef = useRef<File[]>([]);
   const [uploadQueue, setUploadQueue] = useState<File[]>([]);
   const [queueTotal, setQueueTotal] = useState(0);
+  const [retryFile, setRetryFile] = useState<File | null>(null);
   const queuePosition = queueTotal > 0 ? queueTotal - uploadQueue.length : 0;
 
   // --- popup ยืนยันหลังอัปโหลดสลิป (แสดงทีละรูป ทีละใบตามคิว) ---
@@ -154,6 +262,8 @@ export default function ExpenseTab() {
   const [slipDate, setSlipDate] = useState(todayBangkok());
   const [slipCategory, setSlipCategory] = useState(""); // ว่าง = AI เดาไม่ได้ ต้องเลือกเอง
   const [slipAmount, setSlipAmount] = useState("");
+  const [slipNote, setSlipNote] = useState("");
+  const [slipRememberRecipient, setSlipRememberRecipient] = useState(true);
   const [slipSplit, setSlipSplit] = useState(false);
   const [slipStoreAmount, setSlipStoreAmount] = useState("");
   const [slipSubmitting, setSlipSubmitting] = useState(false);
@@ -162,13 +272,19 @@ export default function ExpenseTab() {
   // --- ฟอร์มบันทึกด้วยมือ ---
   const [manualDate, setManualDate] = useState(todayBangkok());
   const [manualAmount, setManualAmount] = useState("");
-  const [manualCategory, setManualCategory] = useState(CATEGORIES[0]);
+  const [manualCategory, setManualCategory] = useState<string>(CATEGORIES[0]);
   const [manualNote, setManualNote] = useState("");
   const [manualSplit, setManualSplit] = useState(false);
   const [manualStoreAmount, setManualStoreAmount] = useState("");
   const [manualSubmitting, setManualSubmitting] = useState(false);
   const [manualMessage, setManualMessage] = useState("");
   const [manualDuplicateConfirmed, setManualDuplicateConfirmed] = useState(false);
+
+  // --- ค้นหาและตัวกรองรายการรายจ่ายย้อนหลัง ---
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterMonth, setFilterMonth] = useState<string>("recent"); // "recent" | "all" | "YYYY-MM"
+  const [filterCategory, setFilterCategory] = useState<string>("all"); // "all" | "business" | category
+  const [visibleLimit, setVisibleLimit] = useState<number>(50);
 
   // --- แก้ไข/ลบรายการเดิม ---
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -185,6 +301,7 @@ export default function ExpenseTab() {
 
   useEffect(() => {
     loadEntries();
+    loadRecipients();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -192,7 +309,6 @@ export default function ExpenseTab() {
     setLoading(true);
     setMessage("");
     try {
-      // ดึงทุกรายการ (ไม่กรองวันที่) เพื่อไม่ให้รายการที่วันที่ผิดหายไปจากหน้านี้
       const res = await fetch("/api/expenses", { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) {
@@ -204,6 +320,98 @@ export default function ExpenseTab() {
       setMessage("โหลดไม่สำเร็จ ลองใหม่อีกครั้ง");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadRecipients() {
+    const localList = readLocalRecipients();
+    if (localList.length > 0) {
+      recipientsRef.current = localList;
+      setRecipients(localList);
+    }
+    try {
+      const res = await fetch("/api/expenses/recipients", { cache: "no-store" });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data?.recipients)) {
+        const merged = mergeRecipientLists(data.recipients, localList);
+        recipientsRef.current = merged;
+        setRecipients(merged);
+        writeLocalRecipients(merged);
+      }
+    } catch {
+      // ใช้ข้อมูลสำรองจากเครื่องต่อไปได้
+    }
+  }
+
+  async function saveRememberedRecipient(displayName: string, category: string, note: string | null) {
+    const cleaned = cleanRecipientName(displayName);
+    if (!cleaned || !category) return;
+    const key = normalizeRecipientKey(cleaned);
+    if (!key || key.length < 2) return;
+
+    const nowIso = new Date().toISOString();
+    const existing = recipientsRef.current.find((r) => r.key === key);
+    const localNext: RememberedRecipient = {
+      key,
+      displayName: cleaned,
+      category,
+      note: note?.trim() || null,
+      updatedAt: nowIso,
+      useCount: (existing?.useCount ?? 0) + 1,
+    };
+
+    // อัปเดตในเครื่องทันที เพื่อให้รูปถัดไปในคิวเดียวกันจำได้ทันทีไม่ต้องรอ
+    const updatedList = [
+      localNext,
+      ...recipientsRef.current.filter((r) => r.key !== key),
+    ];
+    recipientsRef.current = updatedList;
+    setRecipients(updatedList);
+    writeLocalRecipients(updatedList);
+
+    try {
+      const res = await fetch("/api/expenses/recipients", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({
+          displayName: cleaned,
+          category,
+          note: note?.trim() || null,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.recipient) {
+        const synced = [
+          data.recipient as RememberedRecipient,
+          ...recipientsRef.current.filter((r) => r.key !== key),
+        ];
+        recipientsRef.current = synced;
+        setRecipients(synced);
+        writeLocalRecipients(synced);
+      }
+    } catch {
+      // ข้อมูลยังถูกเก็บไว้ในเครื่องแล้ว ไม่ทำให้การบันทึกรายจ่ายล้มเหลว
+    }
+  }
+
+  async function deleteRememberedRecipient(key: string) {
+    if (pendingDeleteRecipientKey !== key) {
+      setPendingDeleteRecipientKey(key);
+      return;
+    }
+    setPendingDeleteRecipientKey(null);
+    const updatedList = recipientsRef.current.filter((r) => r.key !== key);
+    recipientsRef.current = updatedList;
+    setRecipients(updatedList);
+    writeLocalRecipients(updatedList);
+    try {
+      await fetch(`/api/expenses/recipients?key=${encodeURIComponent(key)}`, {
+        method: "DELETE",
+        cache: "no-store",
+      });
+    } catch {
+      // ลบจากเครื่องแล้ว
     }
   }
 
@@ -235,6 +443,7 @@ export default function ExpenseTab() {
     if (fileInputRef.current) fileInputRef.current.value = "";
     if (files.length === 0) return;
 
+    setRetryFile(null);
     setQueueTotal(files.length);
     const [first, ...rest] = files;
     queueRef.current = rest;
@@ -245,32 +454,72 @@ export default function ExpenseTab() {
   // อ่าน 1 ไฟล์ด้วย AI แล้วเปิด popup ให้ยืนยัน (ยังไม่บันทึกจริง)
   async function processFile(file: File) {
     setUploading(true);
+    setRetryFile(null);
     setMessage("");
     try {
+      // เว้นจังหวะสั้นๆ ถ้ารูปก่อนหน้าเพิ่งส่งไปไม่ถึง 4 วินาที เพื่อกันชนลิมิตต่อนาทีของ Gemini แผนฟรี
+      const elapsed = Date.now() - lastUploadStartedAtRef.current;
+      if (lastUploadStartedAtRef.current > 0 && elapsed < MIN_GAP_BETWEEN_SLIPS_MS) {
+        const waitMs = MIN_GAP_BETWEEN_SLIPS_MS - elapsed;
+        setUploadStatusText("รอจังหวะสักครู่กันชนลิมิต AI ฟรี...");
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+
+      setUploadStatusText("กำลังอ่านสลิป...");
+      lastUploadStartedAtRef.current = Date.now();
+
       const prepared = await prepareImage(file);
       const res = await fetch("/api/expenses/upload-slip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        cache: "no-store",
         body: JSON.stringify({ imageBase64: prepared.base64, mimeType: prepared.mime }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          // ถูกลิมิตชั่วคราว — เก็บไฟล์นี้ไว้ให้กดลองใหม่ได้ทันที ไม่ต้องอัปโหลดใหม่ตั้งแต่ต้น
+          setRetryFile(file);
+          setMessage(
+            data.error ??
+              "ส่งรูปถี่เกินโควต้า AI ฟรี รอประมาณ 15 วินาทีแล้วกด 'ลองอ่านรูปนี้อีกครั้ง' ได้เลยครับ"
+          );
+          return;
+        }
         setMessage("อ่านสลิปไม่สำเร็จ: " + (data.error ?? "ไม่ทราบสาเหตุ"));
-        // อ่านรูปนี้ไม่สำเร็จ ข้ามไปรูปถัดไปในคิวอัตโนมัติ (ถ้ามี)
         await advanceQueue();
         return;
       }
+
+      // ถ้าเซิร์ฟเวอร์ยังไม่เจอเจ้าประจำ ลองเทียบกับรายการเจ้าประจำในเครื่องด้วย
+      const recipientName: string | null = data.recipientName ?? null;
+      const localMatch = !data.matchedRecipient
+        ? findLocalRecipientMatch(recipientsRef.current, recipientName)
+        : null;
+
+      const matchedRecipient = data.matchedRecipient ?? localMatch ?? null;
+      const resolvedNote: string | null =
+        data.note ?? (localMatch?.note ? localMatch.note : null);
+      const resolvedCategory: string | null =
+        data.suggestedCategory ?? (localMatch?.category ? localMatch.category : null);
+
       setPendingSlip({
         amount: data.amount,
         date: data.date,
-        note: data.note,
-        suggestedCategory: data.suggestedCategory,
+        note: resolvedNote,
+        rawAiNote: data.rawAiNote ?? null,
+        recipientName,
+        suggestedCategory: resolvedCategory,
+        matchedRecipient,
         slipImageUrl: data.slipImageUrl,
         dateWarning: data.dateWarning ?? null,
+        aiProvider: data.aiProvider,
       });
       setSlipDate(data.date ?? todayBangkok());
-      setSlipCategory(data.suggestedCategory ?? "");
+      setSlipCategory(resolvedCategory ?? "");
       setSlipAmount(data.amount != null ? String(data.amount) : "");
+      setSlipNote(resolvedNote ?? "");
+      setSlipRememberRecipient(Boolean(recipientName));
       setSlipSplit(false);
       setSlipStoreAmount("");
       setSlipDuplicateConfirmed(false);
@@ -279,6 +528,7 @@ export default function ExpenseTab() {
       await advanceQueue();
     } finally {
       setUploading(false);
+      setUploadStatusText("");
     }
   }
 
@@ -317,15 +567,17 @@ export default function ExpenseTab() {
     }
     setSlipSubmitting(true);
     setMessage("");
+    const finalNote = slipNote.trim() || null;
     try {
       const res = await fetch("/api/expenses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        cache: "no-store",
         body: JSON.stringify({
           expenseDate: slipDate,
           amount: amountToSave,
           category: slipCategory,
-          note: pendingSlip.note,
+          note: finalNote,
           source: "slip",
           slipImageUrl: pendingSlip.slipImageUrl,
           originalSlipAmount: slipSplit ? totalAmount : null,
@@ -336,6 +588,12 @@ export default function ExpenseTab() {
         setMessage("บันทึกไม่สำเร็จ: " + (data.error ?? "ไม่ทราบสาเหตุ"));
         return;
       }
+
+      // จำชื่อผู้รับโอนไว้เป็นเจ้าประจำ ถ้าเจ้าของร้านติ๊กเลือกไว้
+      if (slipRememberRecipient && pendingSlip.recipientName) {
+        await saveRememberedRecipient(pendingSlip.recipientName, slipCategory, finalNote);
+      }
+
       setPendingSlip(null);
       setSlipDuplicateConfirmed(false);
       // โหลดรายการล่าสุดให้เสร็จก่อนเปิดรูปถัดไปในคิว เพื่อจับสลิปซ้ำในชุดเดียวกันได้ทันที
@@ -379,11 +637,12 @@ export default function ExpenseTab() {
       const res = await fetch("/api/expenses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        cache: "no-store",
         body: JSON.stringify({
           expenseDate: manualDate,
           amount: amountToSave,
           category: manualCategory,
-          note: manualNote || null,
+          note: manualNote.trim() || null,
           source: "manual",
           originalSlipAmount: manualSplit ? totalAmount : null,
         }),
@@ -433,12 +692,13 @@ export default function ExpenseTab() {
       const res = await fetch("/api/expenses", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        cache: "no-store",
         body: JSON.stringify({
           id: editingId,
           expenseDate: editDate,
           amount: Number(editAmount),
           category: editCategory,
-          note: editNote || null,
+          note: editNote.trim() || null,
         }),
       });
       const data = await res.json();
@@ -464,7 +724,10 @@ export default function ExpenseTab() {
     setEditSubmitting(true);
     setMessage("");
     try {
-      const res = await fetch(`/api/expenses?id=${editingId}`, { method: "DELETE" });
+      const res = await fetch(`/api/expenses?id=${editingId}`, {
+        method: "DELETE",
+        cache: "no-store",
+      });
       const data = await res.json();
       if (!res.ok) {
         setMessage("ลบไม่สำเร็จ: " + (data.error ?? "ไม่ทราบสาเหตุ"));
@@ -490,16 +753,135 @@ export default function ExpenseTab() {
   const last7Dates = Array.from({ length: 7 }, (_, i) => daysAgoBangkok(6 - i));
   const missingDays = last7Dates.filter((d) => !(entries ?? []).some((e) => e.expense_date.slice(0, 10) === d));
 
-  // รายการล่าสุด = เรียงตาม "เวลาที่บันทึก" ไม่ใช่ตามวันที่ของรายการ เพื่อให้ของที่เพิ่งบันทึกโผล่เสมอ แม้วันที่จะผิด
-  const recentEntries = [...(entries ?? [])]
-    .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : b.id - a.id))
-    .slice(0, 40);
+  // เดือนทั้งหมดที่มีข้อมูล (เรียงล่าสุดขึ้นก่อน)
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>([thisMonthPrefix]);
+    for (const e of entries ?? []) {
+      const ym = String(e.expense_date ?? "").slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+    }
+    return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
+  }, [entries, thisMonthPrefix]);
+
+  // กรองรายการตามช่องค้นหา + เดือน + หมวด
+  const isFilterActive =
+    searchQuery.trim().length > 0 || filterMonth !== "recent" || filterCategory !== "all";
+
+  const filteredEntries = useMemo(() => {
+    const all = entries ?? [];
+    const q = searchQuery.trim().toLowerCase();
+
+    const matched = all.filter((e) => {
+      if (filterMonth !== "recent" && filterMonth !== "all") {
+        if (e.expense_date.slice(0, 7) !== filterMonth) return false;
+      }
+      if (filterCategory === "business") {
+        if (e.category === PERSONAL_CATEGORY) return false;
+      } else if (filterCategory !== "all") {
+        if (e.category !== filterCategory) return false;
+      }
+      if (q) {
+        const haystack = [
+          e.note ?? "",
+          e.category ?? "",
+          e.expense_date.slice(0, 10),
+          dayLabelTh(e.expense_date.slice(0, 10)),
+          String(e.amount),
+          e.source === "slip" ? "สลิป" : "มือ",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    // โหมด "ล่าสุด" เรียงตามเวลาที่บันทึก เพื่อให้ของที่เพิ่งบันทึกโผล่บนสุดเสมอแม้วันที่จะผิด
+    // โหมดดูตามเดือน/ทั้งหมด เรียงตามวันที่ของรายการล่าสุดขึ้นก่อน
+    if (filterMonth === "recent") {
+      return [...matched].sort((a, b) =>
+        a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : b.id - a.id
+      );
+    }
+    return [...matched].sort((a, b) =>
+      a.expense_date < b.expense_date
+        ? 1
+        : a.expense_date > b.expense_date
+        ? -1
+        : a.created_at < b.created_at
+        ? 1
+        : -1
+    );
+  }, [entries, searchQuery, filterMonth, filterCategory]);
+
+  const displayedEntries =
+    filterMonth === "recent" && !searchQuery.trim() && filterCategory === "all"
+      ? filteredEntries.slice(0, 40)
+      : filteredEntries.slice(0, visibleLimit);
+
+  const filteredStoreSum = filteredEntries
+    .filter((e) => e.category !== PERSONAL_CATEGORY)
+    .reduce((s, e) => s + Number(e.amount), 0);
+  const filteredPersonalSum = filteredEntries
+    .filter((e) => e.category === PERSONAL_CATEGORY)
+    .reduce((s, e) => s + Number(e.amount), 0);
+  const filteredTotalSum = filteredStoreSum + filteredPersonalSum;
+
+  // ดาวน์โหลดไฟล์ CSV/Excel รายจ่าย
+  function handleExportExpensesCsv() {
+    let targetRows: ExpenseEntry[];
+    let periodLabel: string;
+    let fileSuffix: string;
+
+    if (filterMonth === "recent" && !searchQuery.trim() && filterCategory === "all") {
+      // ถ้ายังไม่กรองอะไรเลย ให้ส่งออก "เดือนนี้" เพื่อความพร้อมใช้งานทำบัญชีทันที
+      targetRows = monthEntries;
+      periodLabel = `เดือน ${monthLabelTh(thisMonthPrefix)}`;
+      fileSuffix = thisMonthPrefix;
+    } else {
+      targetRows = filteredEntries;
+      const monthPart =
+        filterMonth === "all" || filterMonth === "recent"
+          ? "ทุกเดือน"
+          : `เดือน ${monthLabelTh(filterMonth)}`;
+      const catPart =
+        filterCategory === "all"
+          ? ""
+          : filterCategory === "business"
+          ? " (เฉพาะรายจ่ายร้าน)"
+          : ` (หมวด ${filterCategory})`;
+      const searchPart = searchQuery.trim() ? ` ค้นหา "${searchQuery.trim()}"` : "";
+      periodLabel = `${monthPart}${catPart}${searchPart}`;
+      fileSuffix =
+        filterMonth !== "all" && filterMonth !== "recent"
+          ? filterMonth
+          : `ทั้งหมด-${today}`;
+    }
+
+    const csv = buildExpensesCsv(targetRows, periodLabel);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sishere-รายจ่าย-${fileSuffix}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
 
   // วันที่ของรายการห่างจากวันที่บันทึกมากผิดปกติ (หรืออยู่ในอนาคต) = น่าจะอ่านวันที่ผิด
   function isSuspicious(e: ExpenseEntry): boolean {
     const diff = diffDaysYMD(createdDayBangkok(e.created_at), e.expense_date.slice(0, 10));
     return diff > 10 || diff < 0;
   }
+
+  const exportButtonLabel =
+    filterMonth === "recent" && !searchQuery.trim() && filterCategory === "all"
+      ? `📊 โหลดตารางรายจ่ายเดือนนี้ (${monthLabelTh(thisMonthPrefix)}) (.csv)`
+      : filterMonth !== "recent" && filterMonth !== "all" && !searchQuery.trim() && filterCategory === "all"
+      ? `📊 โหลดตารางรายจ่าย ${monthLabelTh(filterMonth)} (.csv)`
+      : `📊 โหลดตารางที่กรองไว้ (${filteredEntries.length} รายการ) (.csv)`;
 
   return (
     <div style={{ maxWidth: 420, paddingBottom: 40 }}>
@@ -537,10 +919,63 @@ export default function ExpenseTab() {
       >
         {uploading
           ? queueTotal > 1
-            ? `กำลังอ่านสลิป (${queuePosition}/${queueTotal})...`
-            : "กำลังอ่านสลิป..."
+            ? `${uploadStatusText || "กำลังอ่านสลิป..."} (${queuePosition}/${queueTotal})`
+            : uploadStatusText || "กำลังอ่านสลิป..."
           : "📷 ถ่ายรูปสลิป / อัปโหลด (เลือกได้หลายรูป)"}
       </button>
+
+      {retryFile && !uploading && (
+        <div
+          style={{
+            borderRadius: 14,
+            border: "1px solid #D9770644",
+            backgroundColor: "#FEF3C7",
+            padding: 12,
+            marginBottom: 14,
+          }}
+        >
+          <p style={{ fontSize: 12.5, fontWeight: 700, color: "#92400E", margin: "0 0 8px" }}>
+            ⏳ {message || "ส่งรูปถี่เกินโควต้า AI ฟรี รอสักครู่แล้วกดลองใหม่ได้เลยครับ"}
+          </p>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => processFile(retryFile)}
+              style={{
+                flex: 1,
+                borderRadius: 9999,
+                backgroundColor: "#E8792F",
+                color: "#FCEFC0",
+                border: "none",
+                padding: "9px 12px",
+                fontSize: 12.5,
+                fontWeight: 700,
+              }}
+            >
+              🔄 ลองอ่านรูปนี้อีกครั้ง
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setRetryFile(null);
+                setMessage("");
+                await advanceQueue();
+              }}
+              style={{
+                borderRadius: 9999,
+                backgroundColor: "#fff",
+                color: "#3A2A18",
+                border: "1px solid #3A2A1822",
+                padding: "9px 14px",
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              ข้ามรูปนี้
+            </button>
+          </div>
+        </div>
+      )}
 
       <div style={{ borderRadius: 16, border: "1px solid #0F6B3D26", backgroundColor: "#fff", padding: 16, marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
@@ -577,9 +1012,9 @@ export default function ExpenseTab() {
           style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(58,42,24,0.45)", display: "flex", alignItems: "flex-end" }}
         >
           <div
-            style={{ width: "100%", maxHeight: "85vh", overflowY: "auto", background: "#fff", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20 }}
+            style={{ width: "100%", maxHeight: "88vh", overflowY: "auto", background: "#fff", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20 }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
               <h3 style={{ fontSize: 16, fontWeight: 700, color: "#3A2A18", margin: 0 }}>ยืนยันรายการจากสลิป</h3>
               {queueTotal > 1 && (
                 <span style={{ fontSize: 12, color: "#3A2A1899", fontWeight: 600 }}>
@@ -587,9 +1022,28 @@ export default function ExpenseTab() {
                 </span>
               )}
             </div>
-            <p style={{ fontSize: 11, color: "#3A2A1873", marginBottom: 10 }}>
-              {pendingSlip.note ? `หมายเหตุที่อ่านได้: "${pendingSlip.note}"` : "ไม่มีหมายเหตุในสลิป"}
-            </p>
+
+            {pendingSlip.recipientName && (
+              <div
+                style={{
+                  borderRadius: 10,
+                  backgroundColor: pendingSlip.matchedRecipient ? "#EDF7F1" : "#3A2A180A",
+                  border: pendingSlip.matchedRecipient ? "1px solid #0F6B3D33" : "1px solid #3A2A1814",
+                  padding: "8px 10px",
+                  marginBottom: 10,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#3A2A18" }}>
+                  👤 ผู้รับโอน: {pendingSlip.recipientName}
+                </div>
+                {pendingSlip.matchedRecipient && (
+                  <div style={{ fontSize: 11, color: "#0F6B3D", marginTop: 2, fontWeight: 600 }}>
+                    ✨ จำจากเจ้าประจำ — เติมหมวด{pendingSlip.matchedRecipient.note ? "และหมายเหตุ" : ""}ให้อัตโนมัติแล้ว (แก้ได้ก่อนบันทึก)
+                  </div>
+                )}
+              </div>
+            )}
+
             {pendingSlip.slipImageUrl && (
               <button
                 type="button"
@@ -600,7 +1054,7 @@ export default function ExpenseTab() {
                   );
                 }}
                 style={{
-                  marginBottom: 14,
+                  marginBottom: 12,
                   borderRadius: 9999,
                   backgroundColor: "#3A2A180D",
                   color: "#3A2A18",
@@ -687,10 +1141,11 @@ export default function ExpenseTab() {
             <label style={{ fontSize: 12, color: "#3A2A1880", display: "block", marginBottom: 6 }}>
               หมวด {!slipCategory && <span style={{ color: "#D62828" }}>— AI เดาไม่ได้ กรุณาเลือก</span>}
             </label>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 16 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
               {CATEGORIES.map((c) => (
                 <button
                   key={c}
+                  type="button"
                   onClick={() => setSlipCategory(c)}
                   style={{
                     fontSize: 12,
@@ -705,6 +1160,51 @@ export default function ExpenseTab() {
                 </button>
               ))}
             </div>
+
+            <label style={{ fontSize: 12, color: "#3A2A1880", display: "block", marginBottom: 4 }}>
+              หมายเหตุ (แก้หรือพิมพ์เพิ่มได้ทันที)
+            </label>
+            <input
+              type="text"
+              value={slipNote}
+              onChange={(e) => setSlipNote(e.target.value)}
+              placeholder="เช่น ซื้อหมู / ค่าแก๊ส / ส่วนตัว"
+              style={{
+                marginBottom: pendingSlip.recipientName ? 10 : 14,
+                width: "100%",
+                boxSizing: "border-box",
+                borderRadius: 8,
+                border: "1px solid #E8792F26",
+                padding: "10px 12px",
+                fontSize: 14,
+              }}
+            />
+
+            {pendingSlip.recipientName && (
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  marginBottom: 14,
+                  padding: "9px 12px",
+                  borderRadius: 10,
+                  backgroundColor: "#0F6B3D0F",
+                  cursor: "pointer",
+                }}
+              >
+                <span style={{ fontSize: 12, color: "#0F6B3D", fontWeight: 600 }}>
+                  💾 จำเจ้าประจำนี้ไว้ (คราวหน้าเติมหมวด+หมายเหตุให้อัตโนมัติ)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={slipRememberRecipient}
+                  onChange={(e) => setSlipRememberRecipient(e.target.checked)}
+                  style={{ width: 18, height: 18, flexShrink: 0 }}
+                />
+              </label>
+            )}
 
             {duplicateSlipMatches.length > 0 && (
               <div
@@ -868,6 +1368,7 @@ export default function ExpenseTab() {
           {CATEGORIES.map((c) => (
             <button
               key={c}
+              type="button"
               onClick={() => setManualCategory(c)}
               style={{
                 fontSize: 12,
@@ -963,16 +1464,278 @@ export default function ExpenseTab() {
         </button>
       </div>
 
-      {message && <p style={{ fontSize: 13, color: "#D62828", marginBottom: 12 }}>{message}</p>}
+      {/* กล่องพับได้: เจ้าประจำที่ระบบจำไว้ */}
+      {recipients.length > 0 && (
+        <div style={{ borderRadius: 16, border: "1px solid #0F6B3D26", backgroundColor: "#fff", padding: "12px 16px", marginBottom: 16 }}>
+          <button
+            type="button"
+            onClick={() => {
+              setShowRecipientsPanel((v) => !v);
+              setPendingDeleteRecipientKey(null);
+            }}
+            style={{
+              width: "100%",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              background: "none",
+              border: "none",
+              padding: 0,
+              fontSize: 13,
+              fontWeight: 700,
+              color: "#3A2A18",
+            }}
+          >
+            <span>⭐ เจ้าประจำที่ระบบจำไว้ ({recipients.length} ราย)</span>
+            <span style={{ fontSize: 12, color: "#3A2A1880" }}>
+              {showRecipientsPanel ? "ซ่อน ▲" : "ดู/จัดการ ▼"}
+            </span>
+          </button>
+          {showRecipientsPanel && (
+            <div style={{ marginTop: 10 }}>
+              <p style={{ fontSize: 11, color: "#3A2A1873", margin: "0 0 8px" }}>
+                โอนหาชื่อเหล่านี้รอบหน้า ระบบจะเลือกหมวดและเติมหมายเหตุให้อัตโนมัติแม้ไม่พิมพ์บันทึกช่วยจำ
+              </p>
+              {recipients.map((r) => (
+                <div
+                  key={r.key}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 0",
+                    borderTop: "1px solid #EFE9DA",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: "#3A2A18" }}>
+                      {r.displayName}
+                    </div>
+                    <div style={{ fontSize: 11, color: "#3A2A1880" }}>
+                      {r.category}{r.note ? ` · ${r.note}` : ""}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteRememberedRecipient(r.key)}
+                    style={{
+                      flexShrink: 0,
+                      borderRadius: 9999,
+                      border: pendingDeleteRecipientKey === r.key ? "none" : "1px solid #D6282844",
+                      backgroundColor: pendingDeleteRecipientKey === r.key ? "#D62828" : "#fff",
+                      color: pendingDeleteRecipientKey === r.key ? "#fff" : "#D62828",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: "4px 10px",
+                    }}
+                  >
+                    {pendingDeleteRecipientKey === r.key ? "ยืนยันลบ" : "ลบ"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {message && !retryFile && <p style={{ fontSize: 13, color: "#D62828", marginBottom: 12 }}>{message}</p>}
 
       <div style={{ borderRadius: 16, border: "1px solid #0F6B3D26", backgroundColor: "#fff", padding: 16 }}>
-        <h3 style={{ fontSize: 14, fontWeight: 700, color: "#3A2A18", margin: "0 0 4px" }}>🧾 รายการล่าสุด</h3>
-        <p style={{ fontSize: 11, color: "#3A2A1873", margin: "0 0 10px" }}>เรียงตามที่เพิ่งบันทึกล่าสุดก่อน (แสดง {Math.min(40, (entries ?? []).length)} รายการ)</p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <h3 style={{ fontSize: 14, fontWeight: 700, color: "#3A2A18", margin: 0 }}>
+            🧾 รายการรายจ่าย
+          </h3>
+          {isFilterActive && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setFilterMonth("recent");
+                setFilterCategory("all");
+                setVisibleLimit(50);
+              }}
+              style={{
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: "#8B3A2B",
+                backgroundColor: "#8B3A2B12",
+                border: "none",
+                borderRadius: 9999,
+                padding: "4px 10px",
+              }}
+            >
+              ล้างตัวกรอง
+            </button>
+          )}
+        </div>
+
+        {/* ช่องค้นหา */}
+        <div style={{ position: "relative", marginBottom: 8 }}>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setVisibleLimit(50);
+            }}
+            placeholder="🔍 ค้นหาหมายเหตุ หมวด หรือยอดเงิน..."
+            style={{
+              width: "100%",
+              boxSizing: "border-box",
+              borderRadius: 10,
+              border: "1px solid #E8792F26",
+              backgroundColor: "#FAF7F2",
+              padding: searchQuery ? "9px 34px 9px 12px" : "9px 12px",
+              fontSize: 13,
+              color: "#3A2A18",
+            }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="ล้างคำค้นหา"
+              style={{
+                position: "absolute",
+                right: 8,
+                top: "50%",
+                transform: "translateY(-50%)",
+                width: 22,
+                height: 22,
+                borderRadius: 9999,
+                border: "none",
+                backgroundColor: "#3A2A181A",
+                color: "#3A2A18",
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+
+        {/* ตัวกรองเดือน + หมวด (2 ช่องเรียงข้างกัน) */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+          <select
+            value={filterMonth}
+            onChange={(e) => {
+              setFilterMonth(e.target.value);
+              setVisibleLimit(50);
+            }}
+            style={{
+              width: "100%",
+              minWidth: 0,
+              boxSizing: "border-box",
+              borderRadius: 10,
+              border: "1px solid #E8792F26",
+              backgroundColor: "#FAF7F2",
+              padding: "8px 10px",
+              fontSize: 12.5,
+              color: "#3A2A18",
+            }}
+          >
+            <option value="recent">ล่าสุด (40 รายการ)</option>
+            <option value="all">ทุกเดือนทั้งหมด</option>
+            {availableMonths.map((ym) => (
+              <option key={ym} value={ym}>
+                {monthLabelTh(ym)}{ym === thisMonthPrefix ? " (เดือนนี้)" : ""}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filterCategory}
+            onChange={(e) => {
+              setFilterCategory(e.target.value);
+              setVisibleLimit(50);
+            }}
+            style={{
+              width: "100%",
+              minWidth: 0,
+              boxSizing: "border-box",
+              borderRadius: 10,
+              border: "1px solid #E8792F26",
+              backgroundColor: "#FAF7F2",
+              padding: "8px 10px",
+              fontSize: 12.5,
+              color: "#3A2A18",
+            }}
+          >
+            <option value="all">ทุกหมวด</option>
+            <option value="business">เฉพาะรายจ่ายร้าน</option>
+            {CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* ปุ่มโหลด CSV/Excel */}
+        <button
+          type="button"
+          onClick={handleExportExpensesCsv}
+          disabled={loading || !entries}
+          style={{
+            width: "100%",
+            marginBottom: 10,
+            borderRadius: 9999,
+            border: "1.5px solid #0F6B3D",
+            backgroundColor: "#fff",
+            color: "#0F6B3D",
+            padding: "9px 14px",
+            fontSize: 12.5,
+            fontWeight: 700,
+            opacity: loading || !entries ? 0.5 : 1,
+          }}
+        >
+          {exportButtonLabel}
+        </button>
+
+        {/* แถบสรุปจำนวนและยอดรวม */}
+        {!loading && entries && (
+          <div
+            style={{
+              borderRadius: 10,
+              backgroundColor: "#FAF7F2",
+              padding: "8px 10px",
+              marginBottom: 8,
+              fontSize: 11.5,
+              color: "#3A2A1899",
+            }}
+          >
+            {isFilterActive ? (
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>พบ {filteredEntries.length} รายการ</span>
+                  <span style={{ fontWeight: 700, color: "#3A2A18" }}>
+                    รวม {formatRaw(filteredTotalSum)} บาท
+                  </span>
+                </div>
+                {filteredStoreSum > 0 && filteredPersonalSum > 0 && (
+                  <div style={{ fontSize: 10.5, marginTop: 2 }}>
+                    รายจ่ายร้าน {formatRaw(filteredStoreSum)} บ. · ส่วนตัว {formatRaw(filteredPersonalSum)} บ.
+                  </div>
+                )}
+              </div>
+            ) : (
+              <span>
+                เรียงตามที่เพิ่งบันทึกล่าสุดก่อน (แสดง {displayedEntries.length} จาก {entries.length} รายการ — เลือกเดือนหรือค้นหาด้านบนเพื่อดูย้อนหลังได้)
+              </span>
+            )}
+          </div>
+        )}
 
         {loading && <p style={{ fontSize: 13, color: "#3A2A1866" }}>กำลังโหลด...</p>}
-        {!loading && entries && entries.length === 0 && <p style={{ fontSize: 13, color: "#3A2A1866" }}>ยังไม่มีรายการ</p>}
+        {!loading && entries && displayedEntries.length === 0 && (
+          <p style={{ fontSize: 13, color: "#3A2A1866" }}>
+            {isFilterActive ? "ไม่พบรายการที่ตรงกับเงื่อนไข" : "ยังไม่มีรายการ"}
+          </p>
+        )}
 
-        {!loading && entries && recentEntries.map((entry) => (
+        {!loading && entries && displayedEntries.map((entry) => (
           <div key={entry.id} style={{ borderBottom: "1px solid #EFE9DA", padding: "10px 0" }}>
             {editingId === entry.id ? (
               <div>
@@ -995,6 +1758,7 @@ export default function ExpenseTab() {
                   {CATEGORIES.map((c) => (
                     <button
                       key={c}
+                      type="button"
                       onClick={() => setEditCategory(c)}
                       style={{
                         fontSize: 11,
@@ -1089,7 +1853,30 @@ export default function ExpenseTab() {
             )}
           </div>
         ))}
+
+        {!loading &&
+          isFilterActive &&
+          filteredEntries.length > displayedEntries.length && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + 50)}
+              style={{
+                width: "100%",
+                marginTop: 12,
+                borderRadius: 9999,
+                border: "1px solid #3A2A1822",
+                backgroundColor: "#FAF7F2",
+                color: "#3A2A18",
+                padding: "9px 14px",
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              ดูเพิ่มอีก {Math.min(50, filteredEntries.length - displayedEntries.length)} รายการ (เหลือ {filteredEntries.length - displayedEntries.length} รายการ)
+            </button>
+          )}
       </div>
+
       {viewingSlipUrl && (
         <div
           style={{
