@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { requireOwner } from "../../../lib/auth";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -31,7 +32,10 @@ function getAdmin() {
 }
 
 // GET: คืนบันทึกทั้งหมด (ใหม่ไปเก่า) พร้อมยอดรวมสะสม
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireOwner(request);
+  if (!auth.ok) return auth.response;
+
   const admin = getAdmin();
   const entries: ThaiChuayThaiRow[] = [];
   let offset = 0;
@@ -63,6 +67,9 @@ export async function GET() {
 
 // POST: เพิ่มบันทึก 1 รายการ
 export async function POST(request: NextRequest) {
+  const auth = await requireOwner(request);
+  if (!auth.ok) return auth.response;
+
   const body = await request.json();
   const { entryDate, amount, note } = body as {
     entryDate: string;
@@ -93,6 +100,9 @@ export async function POST(request: NextRequest) {
 
 // PATCH: แก้ไขบันทึกที่มีอยู่แล้ว 1 รายการ (ใช้ตอนคีย์วันที่/ยอด/โน้ตผิด)
 export async function PATCH(request: NextRequest) {
+  const auth = await requireOwner(request);
+  if (!auth.ok) return auth.response;
+
   const body = await request.json();
   const { id, entryDate, amount, note } = body as {
     id: string;
@@ -125,6 +135,9 @@ export async function PATCH(request: NextRequest) {
 
 // DELETE: ลบบันทึก 1 รายการทิ้งเลย (เผื่อคีย์ซ้ำ/ผิดจนต้องลบ ไม่ใช่แค่แก้)
 export async function DELETE(request: NextRequest) {
+  const auth = await requireOwner(request);
+  if (!auth.ok) return auth.response;
+
   const id = request.nextUrl.searchParams.get("id");
 
   if (!id) {

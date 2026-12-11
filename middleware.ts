@@ -1,52 +1,79 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyValue } from "./lib/session";
+import { getValidStaffNameFromCookie, isOwnerStaff } from "./lib/session";
 
-async function getValidStaffName(
-  cookieValue: string,
-  secret: string
-): Promise<string | null> {
-  const separatorIndex = cookieValue.lastIndexOf(".");
-  if (separatorIndex === -1) return null;
+const NO_CACHE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
 
-  const payload = cookieValue.slice(0, separatorIndex);
-  const signature = cookieValue.slice(separatorIndex + 1);
+// เส้นทาง API ที่เปิดให้ลูกค้า/หน้าล็อกอินเรียกได้โดยไม่ต้องมี session
+const PUBLIC_API_PATHS = new Set([
+  "/api/order",
+  "/api/staff-login",
+  "/api/staff-logout",
+]);
 
-  const valid = await verifyValue(payload, signature, secret);
-  if (!valid) return null;
+// หน้าเว็บเฉพาะเจ้าของร้าน
+const OWNER_ONLY_PAGE_PREFIXES = ["/staff/upload-image", "/test-order"];
 
-  const [name, expiresAtStr] = payload.split("|");
-  const expiresAt = parseInt(expiresAtStr, 10);
-  if (!name || !expiresAt || Date.now() > expiresAt) return null;
+// API เฉพาะเจ้าของร้าน (การเงิน, แดชบอร์ด, รายจ่าย, สลิป, อัปโหลดรูป)
+const OWNER_ONLY_API_PREFIXES = [
+  "/api/dashboard-summary",
+  "/api/dashboard-trends",
+  "/api/dashboard-top-items",
+  "/api/expenses",
+  "/api/expense-summary",
+  "/api/expense-trends",
+  "/api/reconcile",
+  "/api/thai-chuay-thai",
+  "/api/upload-menu-image",
+  "/api/upload-stock-image",
+];
 
-  return name;
+function matchesPrefix(pathname: string, prefixes: string[]): boolean {
+  return prefixes.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
 }
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // หน้า login เข้าได้เสมอ ไม่ต้องเช็ค session
-  if (pathname === "/staff/login") {
+  // หน้า login และ API สาธารณะ (สั่งอาหารหน้าลูกค้า / ล็อกอิน / ล็อกเอาต์) เข้าได้เสมอ
+  if (pathname === "/staff/login" || PUBLIC_API_PATHS.has(pathname)) {
     return NextResponse.next();
   }
 
   const cookie = request.cookies.get("staff_session")?.value;
-  const secret = process.env.STAFF_SESSION_SECRET as string;
-  const staffName = cookie ? await getValidStaffName(cookie, secret) : null;
+  const secret = process.env.STAFF_SESSION_SECRET;
+  const staffName = await getValidStaffNameFromCookie(cookie, secret);
 
   if (!staffName) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
         { error: "กรุณาเข้าสู่ระบบใหม่" },
-        { status: 401 }
+        { status: 401, headers: NO_CACHE_HEADERS }
       );
     }
     const loginUrl = new URL("/staff/login", request.url);
     return NextResponse.redirect(loginUrl);
   }
 
+  // ตรวจสิทธิ์เฉพาะเจ้าของร้าน
+  if (matchesPrefix(pathname, OWNER_ONLY_API_PREFIXES) && !isOwnerStaff(staffName)) {
+    return NextResponse.json(
+      { error: "สิทธิ์นี้สำหรับเจ้าของร้านเท่านั้น" },
+      { status: 403, headers: NO_CACHE_HEADERS }
+    );
+  }
+
+  if (matchesPrefix(pathname, OWNER_ONLY_PAGE_PREFIXES) && !isOwnerStaff(staffName)) {
+    const staffUrl = new URL("/staff", request.url);
+    return NextResponse.redirect(staffUrl);
+  }
+
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ["/staff/:path*", "/api/staff-orders/:path*", "/api/stock/:path*"]
+  matcher: ["/staff/:path*", "/test-order/:path*", "/api/:path*"],
 };

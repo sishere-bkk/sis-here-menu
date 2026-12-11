@@ -4,6 +4,7 @@ export const fetchCache = "force-no-store";
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { requireStaff } from "../../../../lib/auth";
 
 function getAdmin() {
   return createClient(
@@ -32,17 +33,13 @@ function countStatus(value: number, min: number | null) {
   return "ปกติ";
 }
 
-function getStaffName(request: NextRequest): string {
-  const cookie = request.cookies.get("staff_session")?.value ?? "";
-  const separatorIndex = cookie.lastIndexOf(".");
-  const payload = separatorIndex !== -1 ? cookie.slice(0, separatorIndex) : "";
-  return payload.split("|")[0] || "ไม่ทราบชื่อ";
-}
-
 export async function POST(request: NextRequest) {
+  const auth = await requireStaff(request);
+  if (!auth.ok) return auth.response;
+
   const body = await request.json();
   const { id, action, value } = body;
-  const staffName = getStaffName(request);
+  const staffName = auth.staffName;
   const admin = getAdmin();
   const nowIso = new Date().toISOString();
 
