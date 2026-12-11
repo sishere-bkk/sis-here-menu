@@ -179,6 +179,10 @@ export default function ExpenseTab() {
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editPendingDelete, setEditPendingDelete] = useState(false);
 
+  // --- ดูรูปสลิปแบบส่วนตัว (โหลดผ่าน /api/expenses/slip เฉพาะเจ้าของร้าน) ---
+  const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
+  const [viewingSlipError, setViewingSlipError] = useState(false);
+
   useEffect(() => {
     loadEntries();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -583,9 +587,32 @@ export default function ExpenseTab() {
                 </span>
               )}
             </div>
-            <p style={{ fontSize: 11, color: "#3A2A1873", marginBottom: 14 }}>
+            <p style={{ fontSize: 11, color: "#3A2A1873", marginBottom: 10 }}>
               {pendingSlip.note ? `หมายเหตุที่อ่านได้: "${pendingSlip.note}"` : "ไม่มีหมายเหตุในสลิป"}
             </p>
+            {pendingSlip.slipImageUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setViewingSlipError(false);
+                  setViewingSlipUrl(
+                    `/api/expenses/slip?path=${encodeURIComponent(pendingSlip.slipImageUrl)}`
+                  );
+                }}
+                style={{
+                  marginBottom: 14,
+                  borderRadius: 9999,
+                  backgroundColor: "#3A2A180D",
+                  color: "#3A2A18",
+                  border: "1px solid #3A2A1822",
+                  padding: "6px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                🔍 ดูรูปสลิปที่อัปโหลด
+              </button>
+            )}
 
             <label style={{ fontSize: 12, color: "#3A2A1880", display: "block", marginBottom: 4 }}>
               ยอดรวมจากสลิป (บาท) {pendingSlip.amount == null && <span style={{ color: "#D62828" }}>— อ่านไม่ได้ กรอกเอง</span>}
@@ -989,6 +1016,28 @@ export default function ExpenseTab() {
                   onChange={(e) => setEditNote(e.target.value)}
                   style={{ marginBottom: 8, width: "100%", boxSizing: "border-box", borderRadius: 8, border: "1px solid #E8792F26", padding: "8px 10px", fontSize: 13 }}
                 />
+                {entry.slip_image_url && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingSlipError(false);
+                      setViewingSlipUrl(`/api/expenses/slip?id=${entry.id}`);
+                    }}
+                    style={{
+                      width: "100%",
+                      marginBottom: 8,
+                      borderRadius: 9999,
+                      backgroundColor: "#3A2A180D",
+                      color: "#3A2A18",
+                      border: "1px solid #3A2A1822",
+                      padding: "8px 12px",
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    🔍 ดูรูปสลิปใบนี้
+                  </button>
+                )}
                 <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
                   <button
                     onClick={saveEdit}
@@ -1041,6 +1090,71 @@ export default function ExpenseTab() {
           </div>
         ))}
       </div>
+      {viewingSlipUrl && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 70,
+            background: "rgba(58,42,24,0.7)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: 400,
+              backgroundColor: "#fff",
+              borderRadius: 20,
+              padding: 16,
+              boxSizing: "border-box",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <span style={{ fontSize: 14, fontWeight: 700, color: "#3A2A18" }}>🧾 รูปสลิปหลักฐาน</span>
+              <button
+                type="button"
+                onClick={() => setViewingSlipUrl(null)}
+                style={{
+                  borderRadius: 9999,
+                  backgroundColor: "#3A2A1812",
+                  color: "#3A2A18",
+                  border: "none",
+                  padding: "6px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                ปิด
+              </button>
+            </div>
+            {viewingSlipError ? (
+              <p style={{ fontSize: 13, color: "#D62828", textAlign: "center", padding: "24px 8px" }}>
+                เปิดรูปสลิปไม่ได้ (อาจถูกลบไปแล้ว หรือสิทธิ์เข้าสู่ระบบหมดอายุ)
+              </p>
+            ) : (
+              <div style={{ textAlign: "center" }}>
+                <img
+                  src={viewingSlipUrl}
+                  alt="รูปสลิปหลักฐาน"
+                  onError={() => setViewingSlipError(true)}
+                  style={{
+                    maxWidth: "100%",
+                    maxHeight: "70vh",
+                    borderRadius: 12,
+                    objectFit: "contain",
+                    display: "block",
+                    margin: "0 auto",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
