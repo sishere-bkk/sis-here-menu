@@ -1,15 +1,30 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { NO_CACHE_HEADERS, requireOwner } from "../../../../lib/auth";
+import { getSlipExtFromMimeType } from "../../../../lib/slipPath";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
+export const revalidate = 0;
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+function getAdmin() {
+  return createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    {
+      global: {
+        fetch: (url, options) => fetch(url, { ...options, cache: "no-store" }),
+      },
+    }
+  );
+}
 
 // หมวดที่ร้านใช้ ต้องตรงกับที่ใช้ในหน้า ExpenseTab.tsx เป๊ะๆ
 const CATEGORIES = ["วัตถุดิบ", "ค่าแรง", "ค่าแก๊ส", "ค่าบรรจุภัณฑ์", "ค่าซ่อมอุปกรณ์", "ค่าเดินทาง", "ส่วนตัว", "อื่นๆ"];
+
+// ชนิดไฟล์รูปที่อนุญาต และขนาดสูงสุด (10 MB)
+const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 // ถ้าอยากเปลี่ยนโมเดลอ่านสลิป ให้ตั้งค่า SLIP_MODEL ใน Vercel (ไม่ตั้งก็ใช้ Haiku เหมือนเดิม)
 const MODEL = process.env.SLIP_MODEL || "claude-haiku-4-5-20251001";
@@ -182,26 +197,47 @@ type AiResult = {
   suggestedCategory?: string | null;
 };
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const auth = await requireOwner(req);
+  if (!auth.ok) return auth.response;
+
+  const supabase = getAdmin();
+
   try {
     const { imageBase64, mimeType } = await req.json();
-    if (!imageBase64) {
-      return NextResponse.json({ error: "ไม่มีรูปส่งมา" }, { status: 400 });
+    if (!imageBase64 || typeof imageBase64 !== "string") {
+      return NextResponse.json(
+        { error: "ไม่มีรูปส่งมา" },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
     }
 
-    // 1) เก็บรูปไว้เป็นหลักฐานใน Supabase Storage
-    const fileName = `slip-${Date.now()}.jpg`;
+    const safeMime = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : "image/jpeg";
     const buffer = Buffer.from(imageBase64, "base64");
+    if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) {
+      return NextResponse.json(
+        { error: "ขนาดไฟล์รูปไม่ถูกต้อง (ต้องไม่เกิน 10 MB)" },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 1) เก็บรูปไว้ใน Supabase Storage แบบส่วนตัว (เก็บเฉพาะชื่อไฟล์ ไม่ใช้ public URL)
+    const ext = getSlipExtFromMimeType(safeMime);
+    const randomSuffix = crypto.randomUUID().replace(/-/g, "").slice(0, 10);
+    const fileName = `slip-${Date.now()}-${randomSuffix}.${ext}`;
     const { error: uploadError } = await supabase.storage
       .from("expense-slips")
-      .upload(fileName, buffer, { contentType: mimeType || "image/jpeg" });
+      .upload(fileName, buffer, { contentType: safeMime });
 
     if (uploadError) {
-      return NextResponse.json({ error: "อัปโหลดรูปไม่สำเร็จ: " + uploadError.message }, { status: 500 });
+      return NextResponse.json(
+        { error: "อัปโหลดรูปไม่สำเร็จ: " + uploadError.message },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
-    const { data: publicUrlData } = supabase.storage.from("expense-slips").getPublicUrl(fileName);
-    const slipImageUrl = publicUrlData.publicUrl;
+    // เก็บเฉพาะ path ส่วนตัว (เปิดดูผ่าน /api/expenses/slip ที่ตรวจสิทธิ์เจ้าของร้านเท่านั้น)
+    const slipImageUrl = fileName;
 
     // 2) ให้ Claude อ่านสลิป
     const today = todayBangkok();
@@ -233,7 +269,7 @@ export async function POST(req: Request) {
           {
             role: "user",
             content: [
-              { type: "image", source: { type: "base64", media_type: mimeType || "image/jpeg", data: imageBase64 } },
+              { type: "image", source: { type: "base64", media_type: safeMime, data: imageBase64 } },
               { type: "text", text: prompt },
             ],
           },
@@ -244,7 +280,10 @@ export async function POST(req: Request) {
     const aiData = await aiRes.json();
     if (!aiRes.ok) {
       const reason = aiData?.error?.message ?? "AI ไม่ตอบกลับ";
-      return NextResponse.json({ error: "AI อ่านสลิปไม่สำเร็จ: " + reason }, { status: 502 });
+      return NextResponse.json(
+        { error: "AI อ่านสลิปไม่สำเร็จ: " + reason },
+        { status: 502, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const rawText: string = aiData?.content?.[0]?.text ?? "{}";
@@ -271,15 +310,21 @@ export async function POST(req: Request) {
 
     const amountNum = Number(parsed.amount);
 
-    return NextResponse.json({
-      amount: Number.isFinite(amountNum) && amountNum > 0 ? amountNum : null,
-      date,
-      dateWarning: warning,
-      note,
-      suggestedCategory: category,
-      slipImageUrl,
-    });
+    return NextResponse.json(
+      {
+        amount: Number.isFinite(amountNum) && amountNum > 0 ? amountNum : null,
+        date,
+        dateWarning: warning,
+        note,
+        suggestedCategory: category,
+        slipImageUrl,
+      },
+      { headers: NO_CACHE_HEADERS }
+    );
   } catch {
-    return NextResponse.json({ error: "อ่านสลิปไม่สำเร็จ ลองใหม่อีกครั้ง" }, { status: 500 });
+    return NextResponse.json(
+      { error: "อ่านสลิปไม่สำเร็จ ลองใหม่อีกครั้ง" },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }
