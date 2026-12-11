@@ -15,8 +15,9 @@ const PUBLIC_API_PATHS = new Set([
 // หน้าเว็บเฉพาะเจ้าของร้าน
 const OWNER_ONLY_PAGE_PREFIXES = ["/staff/upload-image", "/test-order"];
 
-// API เฉพาะเจ้าของร้าน (การเงิน, แดชบอร์ด, รายจ่าย, สลิป, อัปโหลดรูป)
+// API เฉพาะเจ้าของร้าน (การเงิน, แดชบอร์ด, รายจ่าย, สลิป, อัปโหลดรูป, ส่งออกบัญชี)
 const OWNER_ONLY_API_PREFIXES = [
+  "/api/accounting-export",
   "/api/dashboard-summary",
   "/api/dashboard-trends",
   "/api/dashboard-top-items",
