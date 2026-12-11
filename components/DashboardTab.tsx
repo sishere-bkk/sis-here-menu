@@ -21,6 +21,15 @@ const EXPENSE_CATEGORY_COLORS: Record<string, string> = {
 const EXPENSE_COLOR_FALLBACK = "#A89F91";
 const PERSONAL_CATEGORY = "ส่วนตัว";
 
+type UnreconciledDeliverySummary = {
+  totalCount: number;
+  totalAmount: number;
+  byChannel?: {
+    grab?: { count: number; amount: number };
+    lineman?: { count: number; amount: number };
+  };
+};
+
 type Summary = {
   totalSales: number;
   orderCount: number;
@@ -39,6 +48,7 @@ type Summary = {
     orderType: string | null;
     tableNumber: string | null;
   }[];
+  unreconciledDeliveryThisMonth?: UnreconciledDeliverySummary;
 };
 
 type DailySale = { date: string; label: string; total: number; fee?: number };
@@ -789,6 +799,16 @@ function CompareDashboard() {
   const safeExpense = expense;
   const safeExpenseTrends = expenseTrends;
 
+  // บิลเดลิเวอรี่เดือนนี้ที่ยังไม่ได้เช็กยอด (แจ้งเตือนว่ากำไรที่เห็นยังไม่หักค่าคอมของบิลกลุ่มนี้)
+  const unreconciled = safeIncome.unreconciledDeliveryThisMonth;
+  const unreconciledCount = unreconciled?.totalCount ?? 0;
+  const unreconciledAmount = unreconciled?.totalAmount ?? 0;
+  const unreconciledGrabCount = unreconciled?.byChannel?.grab?.count ?? 0;
+  const unreconciledLinemanCount = unreconciled?.byChannel?.lineman?.count ?? 0;
+  const unreconciledParts: string[] = [];
+  if (unreconciledGrabCount > 0) unreconciledParts.push(`Grab ${unreconciledGrabCount} บิล`);
+  if (unreconciledLinemanCount > 0) unreconciledParts.push(`LINE MAN ${unreconciledLinemanCount} บิล`);
+
   // รายจ่ายร้านทั้งหมด (ไม่รวมหมวด "ส่วนตัว" + หักไทยช่วยไทยออกจากค่าคอมแล้ว)
   const businessTodayExpense = (safeExpense.todayEntries ?? [])
     .filter((e) => e.category !== PERSONAL_CATEGORY)
@@ -880,6 +900,13 @@ function CompareDashboard() {
     );
     const payload = {
       generatedAt: new Date().toISOString(),
+      unreconciledDeliveryThisMonth: {
+        totalCount: unreconciledCount,
+        totalAmount: unreconciledAmount,
+        grabCount: unreconciledGrabCount,
+        linemanCount: unreconciledLinemanCount,
+        note: "จำนวนบิลเดลิเวอรี่เดือนนี้ที่ยังไม่ได้เช็กยอด (กำไรเดือนนี้จึงยังไม่หักค่าคอมของบิลกลุ่มนี้)",
+      },
       income: {
         today: safeIncome.totalSales,
         todayOrderCount: safeIncome.orderCount,
@@ -992,7 +1019,7 @@ function CompareDashboard() {
       {/* ยอดส่วนตัวแยกต่างหาก */}
       <div
         style={{
-          marginBottom: 16,
+          marginBottom: unreconciledCount > 0 ? 10 : 16,
           borderRadius: 14,
           padding: "12px 16px",
           backgroundColor: "#F4EFF8",
@@ -1015,6 +1042,29 @@ function CompareDashboard() {
           {personalThisMonth.toLocaleString()} บาท
         </div>
       </div>
+
+      {/* ป้ายเตือนเมื่อเดือนนี้ยังมีบิลเดลิเวอรี่รอเช็กยอด */}
+      {unreconciledCount > 0 && (
+        <div
+          style={{
+            marginBottom: 16,
+            borderRadius: 14,
+            padding: "12px 14px",
+            backgroundColor: "#FEF3C7",
+            border: "1px solid #D9770644",
+          }}
+        >
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#92400E" }}>
+            ⏳ มีบิลเดลิเวอรี่เดือนนี้รอเช็กยอด {unreconciledCount} บิล
+          </div>
+          <div style={{ fontSize: 11.5, color: "#92400E", opacity: 0.9, marginTop: 2 }}>
+            {unreconciledParts.join(" · ")} (ยอดขายรวม {unreconciledAmount.toLocaleString()} บาท)
+          </div>
+          <div style={{ fontSize: 11, color: "#92400E", opacity: 0.75, marginTop: 3 }}>
+            กำไรเดือนนี้ที่เห็นยังไม่หักค่าคอมของบิลกลุ่มนี้ · ไปเช็กยอดได้ที่ การเงิน → เช็กยอดเดลิเวอรี่
+          </div>
+        </div>
+      )}
 
       <Section icon="📊" title="รายรับ-รายจ่ายร้าน 7 วันล่าสุด" subtitle="ไม่รวมส่วนตัว · รวมค่าคอมสุทธิแล้ว">
         <CompareBarChart incomeDays={safeIncomeTrends.dailySales} expenseDays={expenseDailyWithFee} />
