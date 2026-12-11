@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { requireOwner } from "../../../lib/auth";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -57,7 +58,10 @@ function labelTh(dateStr: string): string {
   }).format(d);
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireOwner(request);
+  if (!auth.ok) return auth.response;
+
   // บังคับไม่ให้ Next.js แคชการดึงข้อมูลจาก Supabase ทุกครั้ง
   const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
