@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
+export const revalidate = 0;
+
+const NO_CACHE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -119,7 +125,12 @@ async function fetchOrderItems(
 export async function GET(req: Request) {
   const admin = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL as string,
-    process.env.SUPABASE_SERVICE_ROLE_KEY as string
+    process.env.SUPABASE_SERVICE_ROLE_KEY as string,
+    {
+      global: {
+        fetch: (url, options) => fetch(url, { ...options, cache: "no-store" }),
+      },
+    }
   );
 
   const { searchParams } = new URL(req.url);
@@ -136,7 +147,10 @@ export async function GET(req: Request) {
     .from("menu")
     .select("id, name, category, delivery_name, available");
   if (menuError) {
-    return NextResponse.json({ error: menuError.message }, { status: 500 });
+    return NextResponse.json(
+      { error: menuError.message },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
   const menuRows = (menuData ?? []) as MenuRow[];
 
@@ -168,12 +182,18 @@ export async function GET(req: Request) {
     if (monthParam !== "all") {
       const mMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
       if (!mMatch) {
-        return NextResponse.json({ error: "รูปแบบเดือนไม่ถูกต้อง (ต้องเป็น YYYY-MM หรือ all)" }, { status: 400 });
+        return NextResponse.json(
+          { error: "รูปแบบเดือนไม่ถูกต้อง (ต้องเป็น YYYY-MM หรือ all)" },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
       }
       const year = Number(mMatch[1]);
       const monthIdx = Number(mMatch[2]) - 1;
       if (monthIdx < 0 || monthIdx > 11) {
-        return NextResponse.json({ error: "เลขเดือนไม่ถูกต้อง" }, { status: 400 });
+        return NextResponse.json(
+          { error: "เลขเดือนไม่ถูกต้อง" },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
       }
       const startMs = startOfBangkokDayUtcMs(year, monthIdx, 1);
       const nextMonth = shiftMonth(year, monthIdx, 1);
@@ -185,7 +205,10 @@ export async function GET(req: Request) {
 
     const { orders, error: ordersError } = await fetchAcceptedOrders(admin, startIso, endIso);
     if (ordersError) {
-      return NextResponse.json({ error: ordersError }, { status: 500 });
+      return NextResponse.json(
+        { error: ordersError },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const orderMonthById = new Map<number, string>();
@@ -202,7 +225,10 @@ export async function GET(req: Request) {
       orders.map((o) => o.id)
     );
     if (itemsError) {
-      return NextResponse.json({ error: itemsError }, { status: 500 });
+      return NextResponse.json(
+        { error: itemsError },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const foodSums = new Map<string, number>();
@@ -326,25 +352,28 @@ export async function GET(req: Request) {
             })
         : undefined;
 
-    return NextResponse.json({
-      generatedAt: new Date().toISOString(),
-      scope: monthParam,
-      scopeLabel,
-      summary: {
-        totalOrders: orders.length,
-        totalFoodQty,
-        totalDrinkQty,
-        activeFoodMenusCount: activeNonDrinkMenu.length,
-        zeroSoldActiveCount: zeroSoldActiveMenus.length,
+    return NextResponse.json(
+      {
+        generatedAt: new Date().toISOString(),
+        scope: monthParam,
+        scopeLabel,
+        summary: {
+          totalOrders: orders.length,
+          totalFoodQty,
+          totalDrinkQty,
+          activeFoodMenusCount: activeNonDrinkMenu.length,
+          zeroSoldActiveCount: zeroSoldActiveMenus.length,
+        },
+        top5Food: foodItems.filter((x) => x.quantity > 0).slice(0, 5),
+        bottom5ActiveFood: bottomActiveFood.slice(0, 5),
+        zeroSoldActiveMenus,
+        foodItems,
+        drinkItems,
+        ...(monthlyBreakdown ? { monthlyBreakdown } : {}),
+        note: "นับเฉพาะออเดอร์ที่รับเงินแล้ว (accepted) เมนูเซตถูกแตกยอดไปนับที่เมนูอาหารหลักแล้ว และแยกหมวดเครื่องดื่มไว้ต่างหาก",
       },
-      top5Food: foodItems.filter((x) => x.quantity > 0).slice(0, 5),
-      bottom5ActiveFood: bottomActiveFood.slice(0, 5),
-      zeroSoldActiveMenus,
-      foodItems,
-      drinkItems,
-      ...(monthlyBreakdown ? { monthlyBreakdown } : {}),
-      note: "นับเฉพาะออเดอร์ที่รับเงินแล้ว (accepted) เมนูเซตถูกแตกยอดไปนับที่เมนูอาหารหลักแล้ว และแยกหมวดเครื่องดื่มไว้ต่างหาก",
-    });
+      { headers: NO_CACHE_HEADERS }
+    );
   }
 
   // =====================================================================
@@ -360,7 +389,10 @@ export async function GET(req: Request) {
     new Date(tomorrowStartMs).toISOString()
   );
   if (ordersError) {
-    return NextResponse.json({ error: ordersError }, { status: 500 });
+    return NextResponse.json(
+      { error: ordersError },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 
   const orderMetaById = new Map<number, number>();
@@ -371,7 +403,10 @@ export async function GET(req: Request) {
 
   const { items: orderItems, error: itemsError } = await fetchOrderItems(admin, orderIds);
   if (itemsError) {
-    return NextResponse.json({ error: itemsError }, { status: 500 });
+    return NextResponse.json(
+      { error: itemsError },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 
   const weekSums = new Map<string, number>();
@@ -452,14 +487,17 @@ export async function GET(req: Request) {
     });
   }
 
-  return NextResponse.json({
-    topWeekItems,
-    topMonthItems,
-    bottomMonthItems,
-    zeroSoldCount,
-    monthDayCount: today.d,
-    totalWeekQty,
-    totalMonthQty,
-    availableMonths,
-  });
+  return NextResponse.json(
+    {
+      topWeekItems,
+      topMonthItems,
+      bottomMonthItems,
+      zeroSoldCount,
+      monthDayCount: today.d,
+      totalWeekQty,
+      totalMonthQty,
+      availableMonths,
+    },
+    { headers: NO_CACHE_HEADERS }
+  );
 }
