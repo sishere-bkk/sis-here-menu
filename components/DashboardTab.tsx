@@ -1,6 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode, Component } from "react";
+import {
+  buildExpensesCsv,
+  buildMonthlyAccountingCsv,
+  buildYearlyAccountingCsv,
+  type AccountingMonthlyReport,
+  type AccountingYearlyReport,
+  type ExpenseCsvRow,
+} from "../lib/csvExport";
 
 const CHANNEL_LABELS: Record<string, string> = {
   online_menu: "เมนูออนไลน์",
@@ -743,6 +751,11 @@ function CompareDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [exportMonths, setExportMonths] = useState<{ value: string; label: string }[]>([]);
+  const [exportYears, setExportYears] = useState<string[]>([]);
+  const [exportScope, setExportScope] = useState<string>("");
+  const [csvDownloading, setCsvDownloading] = useState<"summary" | "expenses" | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
 
   const loadAll = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -780,6 +793,23 @@ function CompareDashboard() {
     const interval = setInterval(() => loadAll(false), 30000);
     return () => clearInterval(interval);
   }, [loadAll]);
+
+  useEffect(() => {
+    fetch("/api/accounting-export?meta=1", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((meta) => {
+        if (meta && !meta.error) {
+          const months: { value: string; label: string }[] = meta.availableMonths ?? [];
+          const years: string[] = meta.availableYears ?? [];
+          setExportMonths(months);
+          setExportYears(years);
+          setExportScope((prev) => prev || (months[0]?.value ? `month:${months[0].value}` : ""));
+        }
+      })
+      .catch(() => {
+        // ถ้าโหลดรายการเดือนไม่สำเร็จ จะใช้รายการ 6 เดือนจาก trends แทน
+      });
+  }, []);
 
   if (loading) return <p className="text-ink/50">กำลังโหลด...</p>;
   if (loadError) {
@@ -893,6 +923,73 @@ function CompareDashboard() {
       total: (expDay?.total ?? 0) + (incDay.fee ?? 0),
     };
   });
+
+  const fallbackMonths = sixMonthsSummary.map((m) => ({ value: m.month, label: m.label }));
+  const selectableMonths = exportMonths.length > 0 ? exportMonths : fallbackMonths;
+  const selectableYears =
+    exportYears.length > 0
+      ? exportYears
+      : Array.from(new Set(selectableMonths.map((m) => m.value.slice(0, 4))));
+  const effectiveExportScope =
+    exportScope ||
+    (selectableMonths[0]?.value
+      ? `month:${selectableMonths[0].value}`
+      : `month:${todayBangkokDateStr().slice(0, 7)}`);
+
+  async function handleDownloadAccountingCsv(kind: "summary" | "expenses") {
+    setCsvDownloading(kind);
+    setCsvError(null);
+    try {
+      const isYear = effectiveExportScope.startsWith("year:");
+      const value = effectiveExportScope.replace(/^(?:month|year):/, "");
+      const query = isYear
+        ? `year=${encodeURIComponent(value)}`
+        : `month=${encodeURIComponent(value)}`;
+
+      const res = await fetch(`/api/accounting-export?${query}`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || data?.error) {
+        setCsvError(String(data?.error || "โหลดข้อมูลสำหรับส่งออกไม่สำเร็จ"));
+        return;
+      }
+
+      let csvText = "";
+      let fileName = "";
+      if (kind === "summary") {
+        if (data.mode === "year") {
+          const rep = data.report as AccountingYearlyReport;
+          csvText = buildYearlyAccountingCsv(rep);
+          fileName = `sishere-บัญชีรายปี-${rep.year}.csv`;
+        } else {
+          const rep = data.report as AccountingMonthlyReport;
+          csvText = buildMonthlyAccountingCsv(rep);
+          fileName = `sishere-บัญชีรายเดือน-${rep.month}.csv`;
+        }
+      } else {
+        const expRows = (data.expenses ?? []) as ExpenseCsvRow[];
+        const label =
+          data.mode === "year"
+            ? `ทั้งปี ${(data.report as AccountingYearlyReport).year}`
+            : `เดือน ${(data.report as AccountingMonthlyReport).periodLabel}`;
+        csvText = buildExpensesCsv(expRows, label);
+        fileName = `sishere-รายจ่ายละเอียด-${value}.csv`;
+      }
+
+      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setCsvError(String(err));
+    } finally {
+      setCsvDownloading(null);
+    }
+  }
 
   function downloadData() {
     const businessAllTimeByCategory = Object.fromEntries(
@@ -1200,6 +1297,106 @@ function CompareDashboard() {
             );
           })}
         </div>
+      </Section>
+
+      <Section
+        icon="📊"
+        title="ดาวน์โหลดตารางส่งบัญชี / ยื่นภาษี (CSV / Excel)"
+        subtitle="เปิดใน Excel หรือ Google Sheets ได้เลย ภาษาไทยไม่เพี้ยน (หักไทยช่วยไทยและแยกส่วนตัวให้แล้ว)"
+      >
+        <div style={{ marginBottom: 10 }}>
+          <label
+            htmlFor="accounting-export-scope"
+            style={{ display: "block", fontSize: 12, color: "#3A2A18", opacity: 0.7, marginBottom: 6 }}
+          >
+            เลือกเดือนหรือปีที่ต้องการโหลด
+          </label>
+          <select
+            id="accounting-export-scope"
+            value={effectiveExportScope}
+            onChange={(e) => setExportScope(e.target.value)}
+            style={{
+              width: "100%",
+              maxWidth: "100%",
+              boxSizing: "border-box",
+              borderRadius: 12,
+              border: "1px solid #0F6B3D44",
+              backgroundColor: "#FAF7F2",
+              padding: "10px 12px",
+              fontSize: 14,
+              color: "#3A2A18",
+            }}
+          >
+            {selectableMonths.map((m, idx) => (
+              <option key={`m-${m.value}`} value={`month:${m.value}`}>
+                รายเดือน: {m.label}{idx === 0 ? " (เดือนนี้)" : ""}
+              </option>
+            ))}
+            {selectableYears.map((y) => (
+              <option key={`y-${y}`} value={`year:${y}`}>
+                ทั้งปี {y} (สรุปรายเดือน ส่งยื่นภาษี)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => handleDownloadAccountingCsv("summary")}
+            disabled={csvDownloading !== null}
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              borderRadius: 9999,
+              backgroundColor: "#0F6B3D",
+              border: "none",
+              padding: "12px 18px",
+              fontSize: 13.5,
+              fontWeight: 700,
+              color: "#FCEFC0",
+              opacity: csvDownloading !== null ? 0.6 : 1,
+            }}
+          >
+            {csvDownloading === "summary"
+              ? "กำลังเตรียมไฟล์สรุป..."
+              : "📊 โหลดสรุปรายรับ-รายจ่าย (.csv)"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDownloadAccountingCsv("expenses")}
+            disabled={csvDownloading !== null}
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              borderRadius: 9999,
+              backgroundColor: "#fff",
+              border: "1.5px solid #0F6B3D",
+              padding: "11px 18px",
+              fontSize: 13,
+              fontWeight: 700,
+              color: "#0F6B3D",
+              opacity: csvDownloading !== null ? 0.6 : 1,
+            }}
+          >
+            {csvDownloading === "expenses"
+              ? "กำลังเตรียมไฟล์รายจ่าย..."
+              : "🧾 โหลดรายการรายจ่ายละเอียด (.csv)"}
+          </button>
+        </div>
+
+        {csvError && (
+          <p style={{ marginTop: 8, fontSize: 12, color: "#D62828" }}>
+            ดาวน์โหลดไม่สำเร็จ: {csvError}
+          </p>
+        )}
       </Section>
 
       <button
