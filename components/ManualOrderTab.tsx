@@ -395,18 +395,21 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
               }}
               style={{
                 flex: 1,
-                borderRadius: 14,
-                padding: "12px 6px",
-                fontSize: 14,
+                minWidth: 0,
+                borderRadius: 12,
+                padding: "10px 6px",
+                fontSize: 13,
                 fontWeight: 700,
-                border: isSelected ? `2.5px solid ${st.border}` : `1.5px solid ${st.border}55`,
+                lineHeight: 1.2,
+                whiteSpace: "nowrap",
+                border: isSelected ? `2px solid ${st.border}` : `1.5px solid ${st.border}55`,
                 backgroundColor: isSelected ? st.bg : st.tint,
                 color: isSelected ? st.textOnBg : st.textOnTint,
-                boxShadow: isSelected ? "0 4px 10px rgba(0,0,0,0.16)" : "none",
+                boxShadow: isSelected ? "0 3px 8px rgba(0,0,0,0.14)" : "none",
                 transition: "all 0.12s ease",
               }}
             >
-              {isSelected ? `✓ ${st.label}` : `${st.dot} ${st.label}`}
+              {isSelected ? `✓ ${st.label}` : st.label}
             </button>
           );
         })}
