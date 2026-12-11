@@ -2,6 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase, MenuItem, OptionGroup } from "../lib/supabaseClient";
+import {
+  CHANNEL_STYLES,
+  MANUAL_CHANNEL_LIST,
+  type ManualChannel,
+} from "../lib/channels";
 
 type QuickPreset = {
   id: string;
@@ -32,7 +37,7 @@ const EXTRAS_CATEGORY = "ของทานเล่น ราคาพิเศ
 // หมวดที่ไม่ต้องมี popup ตัวเลือกเลย (กด + แล้วเพิ่มลงออเดอร์ทันที)
 const NO_OPTIONS_CATEGORIES = ["เครื่องดื่ม", "สลัดและของทานเล่น"];
 
-type Channel = "grab" | "lineman" | "store";
+type Channel = ManualChannel;
 
 function getEffectivePrice(item: MenuItem): number {
   const deliveryPrice = (item as any).delivery_price;
@@ -80,6 +85,12 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
   const [customPrice, setCustomPrice] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [optionError, setOptionError] = useState("");
+  const [customError, setCustomError] = useState("");
 
   useEffect(() => {
     async function load() {
@@ -183,6 +194,7 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
     for (const g of getModalGroups(item)) initial[g.name] = [];
     setModalSelections(initial);
     setModalNote("");
+    setOptionError("");
     setOptionItem(item);
   }
 
@@ -205,10 +217,11 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
     const groups = getModalGroups(optionItem);
     for (const g of groups) {
       if (g.required && (modalSelections[g.name] ?? []).length === 0) {
-        alert(`กรุณาเลือก "${g.name}" ก่อนครับ`);
+        setOptionError(`กรุณาเลือก "${g.name}" ก่อนครับ`);
         return;
       }
     }
+    setOptionError("");
     let priceDiff = 0;
     for (const g of groups) {
       const selected = modalSelections[g.name] ?? [];
@@ -256,9 +269,10 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
 
   function addCustomManual() {
     if (!customName.trim() || !customPrice) {
-      alert("กรอกชื่อและราคาก่อนครับ");
+      setCustomError("กรอกชื่อและราคาก่อนครับ");
       return;
     }
+    setCustomError("");
     addOrIncrementLine({
       key: `custom-${Date.now()}`,
       name: customName.trim(),
@@ -308,10 +322,12 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
 
   async function submitOrder() {
     if (lines.length === 0) {
-      alert("ยังไม่มีรายการในออเดอร์ครับ");
+      setStatusBanner({ type: "error", text: "ยังไม่มีรายการในออเดอร์ครับ กรุณาเพิ่มรายการก่อน" });
       return;
     }
     setSubmitting(true);
+    setStatusBanner(null);
+    const submittedChannelLabel = CHANNEL_STYLES[channel].label;
     try {
       const res = await fetch("/api/manual-order", {
         method: "POST",
@@ -335,75 +351,115 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert("บันทึกไม่สำเร็จ: " + (data.error ?? "ไม่ทราบสาเหตุ"));
+        setStatusBanner({
+          type: "error",
+          text: "บันทึกไม่สำเร็จ: " + (data.error ?? "ไม่ทราบสาเหตุ")
+        });
         return;
       }
-      alert(`บันทึกออเดอร์สำเร็จ #${data.orderId} — ไปพิมพ์บิลได้ที่แท็บออเดอร์`);
+      setStatusBanner({
+        type: "success",
+        text: `บันทึกออเดอร์สำเร็จ #${data.orderId} (${submittedChannelLabel}) — ไปพิมพ์บิลได้ที่แท็บออเดอร์`
+      });
       setLines([]);
       setPlatformOrderNo("");
       setNeedsUtensils(true);
       setDiscountInput("");
       setAppliedDiscount(0);
     } catch {
-      alert("บันทึกไม่สำเร็จ ลองใหม่อีกครั้งครับ");
+      setStatusBanner({ type: "error", text: "บันทึกไม่สำเร็จ ลองใหม่อีกครั้งครับ" });
     } finally {
       setSubmitting(false);
     }
   }
 
+  const activeChannelStyle = CHANNEL_STYLES[channel];
+
   return (
-    <div className="pb-10">
-      {/* ข้อ 11: สีคนละโทนของแต่ละช่องทาง — Grab เขียวเข้ม / LINE MAN เขียวสว่าง / หน้าร้าน น้ำตาลเข้ม */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-        <button
-          onClick={() => setChannel("grab")}
-          style={{
-            flex: 1,
-            borderRadius: 9999,
-            padding: "12px 10px",
-            fontSize: 14,
-            fontWeight: 600,
-            border: "1px solid",
-            ...(channel === "grab"
-              ? { backgroundColor: "#0F6B3D", color: "#ffffff", borderColor: "#0F6B3D" }
-              : { backgroundColor: "#ffffff", color: "#3A2A18", borderColor: "#E8792F26" })
-          }}
-        >
-          Grab
-        </button>
-        <button
-          onClick={() => setChannel("lineman")}
-          style={{
-            flex: 1,
-            borderRadius: 9999,
-            padding: "12px 10px",
-            fontSize: 14,
-            fontWeight: 600,
-            border: "1px solid",
-            ...(channel === "lineman"
-              ? { backgroundColor: "#16A34A", color: "#ffffff", borderColor: "#16A34A" }
-              : { backgroundColor: "#ffffff", color: "#3A2A18", borderColor: "#E8792F26" })
-          }}
-        >
-          LINE MAN
-        </button>
-        <button
-          onClick={() => setChannel("store")}
-          style={{
-            flex: 1,
-            borderRadius: 9999,
-            padding: "12px 10px",
-            fontSize: 14,
-            fontWeight: 600,
-            border: "1px solid",
-            ...(channel === "store"
-              ? { backgroundColor: "#3A2A18", color: "#FCEFC0", borderColor: "#3A2A18" }
-              : { backgroundColor: "#ffffff", color: "#3A2A18", borderColor: "#E8792F26" })
-          }}
-        >
-          หน้าร้าน
-        </button>
+    <div style={{ paddingBottom: 40 }}>
+      {/* สีปุ่มช่องทางแยกขาดจากกันชัดเจน: Grab เขียวเข้ม / LINE MAN น้ำเงินสด / หน้าร้าน น้ำตาลเข้ม */}
+      <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 700, color: "#3A2A18" }}>
+        เลือกช่องทางออเดอร์
+      </p>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        {MANUAL_CHANNEL_LIST.map((ch) => {
+          const st = CHANNEL_STYLES[ch];
+          const isSelected = channel === ch;
+          return (
+            <button
+              key={ch}
+              type="button"
+              onClick={() => {
+                setChannel(ch);
+                setStatusBanner(null);
+              }}
+              style={{
+                flex: 1,
+                borderRadius: 14,
+                padding: "12px 6px",
+                fontSize: 14,
+                fontWeight: 700,
+                border: isSelected ? `2.5px solid ${st.border}` : `1.5px solid ${st.border}55`,
+                backgroundColor: isSelected ? st.bg : st.tint,
+                color: isSelected ? st.textOnBg : st.textOnTint,
+                boxShadow: isSelected ? "0 4px 10px rgba(0,0,0,0.16)" : "none",
+                transition: "all 0.12s ease",
+              }}
+            >
+              {isSelected ? `✓ ${st.label}` : `${st.dot} ${st.label}`}
+            </button>
+          );
+        })}
       </div>
+
+      {/* แถบสีเตือนสติช่องทางที่กำลังคีย์อยู่ด้านบนสุด */}
+      <div
+        style={{
+          marginBottom: 12,
+          borderRadius: 12,
+          padding: "8px 12px",
+          backgroundColor: activeChannelStyle.tint,
+          border: `1.5px solid ${activeChannelStyle.border}`,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <span style={{ fontSize: 12, color: activeChannelStyle.textOnTint, fontWeight: 600 }}>
+          กำลังคีย์ออเดอร์ช่องทาง:
+        </span>
+        <span
+          style={{
+            borderRadius: 9999,
+            backgroundColor: activeChannelStyle.bg,
+            color: activeChannelStyle.textOnBg,
+            padding: "3px 12px",
+            fontSize: 13,
+            fontWeight: 800,
+          }}
+        >
+          {activeChannelStyle.dot} {activeChannelStyle.label}
+        </span>
+      </div>
+
+      {statusBanner && (
+        <div
+          style={{
+            marginBottom: 12,
+            borderRadius: 12,
+            padding: "10px 14px",
+            fontSize: 13,
+            fontWeight: 600,
+            backgroundColor: statusBanner.type === "success" ? "#E6F4EC" : "#FCEAEA",
+            color: statusBanner.type === "success" ? "#0F6B3D" : "#D62828",
+            border: `1.5px solid ${statusBanner.type === "success" ? "#0F6B3D55" : "#D6282855"}`,
+          }}
+        >
+          {statusBanner.type === "success" ? "✅ " : "⚠️ "}
+          {statusBanner.text}
+        </div>
+      )}
 
       <input
         type="text"
@@ -412,9 +468,20 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
         placeholder={
           channel === "store"
             ? "หมายเลขโต๊ะ/ชื่อลูกค้า (ไม่บังคับ)"
-            : "เลขออเดอร์แพลตฟอร์ม (ไม่บังคับ) เช่น GR-48213"
+            : channel === "grab"
+            ? "เลขออเดอร์ Grab (ไม่บังคับ) เช่น GF-123"
+            : "เลขออเดอร์ LINE MAN (ไม่บังคับ) เช่น LM-456"
         }
-        className="mb-4 w-full rounded-xl border border-forest/15 px-3 py-2 text-sm"
+        style={{
+          marginBottom: 16,
+          width: "100%",
+          boxSizing: "border-box",
+          borderRadius: 12,
+          border: `1.5px solid ${activeChannelStyle.border}55`,
+          padding: "10px 12px",
+          fontSize: 14,
+          backgroundColor: "#ffffff",
+        }}
       />
 
       <p className="mb-2 text-sm font-semibold text-ink">รายการ ({lines.length})</p>
@@ -521,9 +588,55 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
           <span className="text-base text-red-600">−{discountValue.toFixed(0)} บาท</span>
         </div>
       )}
-      <div className="flex items-center justify-between pb-3 mb-4">
+      <div className="flex items-center justify-between pb-3 mb-3">
         <span className="text-sm text-ink/60">รวมทั้งหมด</span>
         <span className="text-xl font-semibold text-forestDark">{total.toFixed(0)} บาท</span>
+      </div>
+
+      {/* บรรทัดทวนช่องทางก่อนกดบันทึก — ป้องกันคีย์ Grab / LINE MAN สลับกัน */}
+      <div
+        style={{
+          marginBottom: 12,
+          borderRadius: 14,
+          padding: "12px 14px",
+          backgroundColor: activeChannelStyle.tint,
+          border: `2px solid ${activeChannelStyle.border}`,
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 4,
+          }}
+        >
+          <span style={{ fontSize: 13, fontWeight: 700, color: activeChannelStyle.textOnTint }}>
+            ตรวจช่องทางก่อนบันทึก:
+          </span>
+          <span
+            style={{
+              borderRadius: 9999,
+              backgroundColor: activeChannelStyle.bg,
+              color: activeChannelStyle.textOnBg,
+              padding: "4px 14px",
+              fontSize: 14,
+              fontWeight: 800,
+            }}
+          >
+            {activeChannelStyle.dot} {activeChannelStyle.label}
+          </span>
+        </div>
+        <p style={{ margin: 0, fontSize: 12, color: activeChannelStyle.textOnTint }}>
+          {lines.length} รายการ · รวม {total.toFixed(0)} บาท
+          {platformOrderNo.trim() ? ` · #${platformOrderNo.trim()}` : ""}
+          {channel !== "store"
+            ? needsUtensils
+              ? " · รับช้อนส้อม"
+              : " · ไม่รับช้อนส้อม"
+            : ""}
+        </p>
       </div>
 
       <button
@@ -532,16 +645,19 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
         style={{
           width: "100%",
           borderRadius: 9999,
-          backgroundColor: "#E8792F",
+          backgroundColor: activeChannelStyle.bg,
           padding: "14px 20px",
           fontSize: 16,
           fontWeight: 700,
-          color: "#FCEFC0",
+          color: activeChannelStyle.textOnBg,
           border: "none",
+          boxShadow: "0 4px 10px rgba(0,0,0,0.16)",
           opacity: submitting ? 0.5 : 1
         }}
       >
-        {submitting ? "กำลังบันทึก..." : "บันทึกออเดอร์"}
+        {submitting
+          ? "กำลังบันทึก..."
+          : `บันทึกออเดอร์ (${activeChannelStyle.label})`}
       </button>
 
       {pickerOpen && !optionItem && (
@@ -689,10 +805,18 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
                     <input
                       type="number"
                       value={customPrice}
-                      onChange={(e) => setCustomPrice(e.target.value)}
+                      onChange={(e) => {
+                        setCustomPrice(e.target.value);
+                        setCustomError("");
+                      }}
                       placeholder="ราคา (บาท)"
                       className="mb-2 w-full rounded-lg border border-forest/15 px-2 py-1.5 text-sm"
                     />
+                    {customError && (
+                      <p style={{ margin: "0 0 8px", fontSize: 12, fontWeight: 600, color: "#D62828" }}>
+                        ⚠️ {customError}
+                      </p>
+                    )}
                     <button
                       onClick={addCustomManual}
                       className="w-full rounded-full bg-forest py-2 text-sm text-sand"
@@ -759,6 +883,11 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
             </div>
 
             <div className="border-t border-forest/10 p-4">
+              {optionError && (
+                <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 600, color: "#D62828", textAlign: "center" }}>
+                  ⚠️ {optionError}
+                </p>
+              )}
               <button
                 onClick={confirmOptions}
                 style={{

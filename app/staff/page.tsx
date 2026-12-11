@@ -8,6 +8,13 @@ import DashboardTab from "../../components/DashboardTab";
 import TestOrderTab from "../../components/TestOrderTab";
 import ManualOrderTab from "../../components/ManualOrderTab";
 import FinanceTab from "../../components/FinanceTab";
+import {
+  CHANNEL_STYLES,
+  MANUAL_CHANNEL_LIST,
+  getChannelStyle,
+  isManualEditableChannel,
+  type ManualChannel,
+} from "../../lib/channels";
 
 // เห็นแท็บ Dashboard / ทดสอบ ได้เฉพาะชื่อนี้เท่านั้น
 const OWNER_NAME = "พี่ดี๋";
@@ -26,6 +33,8 @@ type OrderRow = {
   created_at: string;
   discount: number | null;
   total_amount: number | null;
+  reconciled?: boolean | null;
+  fee?: number | null;
 };
 
 function formatDateTime(iso: string) {
@@ -116,6 +125,17 @@ export default function StaffPage() {
   const [staffName, setStaffName] = useState("");
   const isOwner = staffName === OWNER_NAME;
 
+  // แก้ช่องทางออเดอร์ที่บันทึกไปแล้ว (ยืนยัน 2 ขั้นใน UI ไม่ใช้ window.confirm/alert)
+  const [editingChannelOrderId, setEditingChannelOrderId] = useState<number | null>(null);
+  const [editTargetChannel, setEditTargetChannel] = useState<ManualChannel>("grab");
+  const [editPlatformOrderNo, setEditPlatformOrderNo] = useState("");
+  const [editChannelConfirming, setEditChannelConfirming] = useState(false);
+  const [editChannelSaving, setEditChannelSaving] = useState(false);
+  const [channelNotice, setChannelNotice] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
   // ---- ส่วนใหม่: เสียงเตือนวนซ้ำ + ป๊อปอัพ สำหรับออเดอร์เมนูออนไลน์ ----
   // เก็บ id ออเดอร์เมนูออนไลน์ที่ "ยังไม่ถูกจัดการ" (ยังไม่กดพิมพ์/รับเงิน/ยกเลิก) -> ใช้คุมทั้งเสียงและป้ายแจ้งเตือน
   const [alertOrderIds, setAlertOrderIds] = useState<Set<number>>(new Set());
@@ -178,8 +198,8 @@ export default function StaffPage() {
   async function loadOrders() {
     try {
       const [newRes, acceptedRes] = await Promise.all([
-        fetch("/api/staff-orders?status=new"),
-        fetch("/api/staff-orders?status=accepted")
+        fetch("/api/staff-orders?status=new", { cache: "no-store" }),
+        fetch("/api/staff-orders?status=accepted", { cache: "no-store" })
       ]);
       if (newRes.status === 401 || acceptedRes.status === 401) {
         router.push("/staff/login");
@@ -363,6 +383,255 @@ export default function StaffPage() {
   async function handleLogout() {
     await fetch("/api/staff-logout", { method: "POST" });
     router.push("/staff/login");
+  }
+
+  function openChannelEditor(o: OrderRow) {
+    const initial: ManualChannel =
+      o.channel === "lineman" || o.channel === "store" ? o.channel : "grab";
+    setEditingChannelOrderId(o.id);
+    setEditTargetChannel(initial);
+    setEditPlatformOrderNo(o.platform_order_no ?? "");
+    setEditChannelConfirming(false);
+    setChannelNotice(null);
+  }
+
+  function closeChannelEditor() {
+    setEditingChannelOrderId(null);
+    setEditChannelConfirming(false);
+  }
+
+  async function saveChannelChange(o: OrderRow) {
+    const channelChanged = o.channel !== editTargetChannel;
+    const orderNoChanged = (o.platform_order_no ?? "") !== editPlatformOrderNo.trim();
+    if (!channelChanged && !orderNoChanged) {
+      closeChannelEditor();
+      return;
+    }
+    if (!editChannelConfirming) {
+      setEditChannelConfirming(true);
+      return;
+    }
+    setEditChannelSaving(true);
+    setChannelNotice(null);
+    try {
+      const res = await fetch("/api/staff-orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: o.id,
+          action: "change_channel",
+          newChannel: editTargetChannel,
+          platformOrderNo: editPlatformOrderNo.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setChannelNotice({
+          type: "error",
+          text: data.error ?? "เปลี่ยนช่องทางไม่สำเร็จ",
+        });
+        return;
+      }
+      const targetLabel = CHANNEL_STYLES[editTargetChannel].label;
+      setChannelNotice({
+        type: "success",
+        text: data.wasReconciled
+          ? `เปลี่ยนออเดอร์ #${o.id} เป็น ${targetLabel} แล้ว (รีเซ็ตค่าคอมเดิมเป็น 0 สามารถไปปิดยอดต่อที่หน้าเช็กยอดเดลิเวอรี่ได้เลย)`
+          : `เปลี่ยนออเดอร์ #${o.id} เป็น ${targetLabel} เรียบร้อยแล้ว`,
+      });
+      closeChannelEditor();
+      await loadOrders();
+    } catch {
+      setChannelNotice({ type: "error", text: "เปลี่ยนช่องทางไม่สำเร็จ ลองใหม่อีกครั้งครับ" });
+    } finally {
+      setEditChannelSaving(false);
+      setEditChannelConfirming(false);
+    }
+  }
+
+  function renderChannelBadge(o: OrderRow) {
+    const st = getChannelStyle(o.channel);
+    return (
+      <span
+        style={{
+          display: "inline-block",
+          borderRadius: 9999,
+          backgroundColor: st.bg,
+          color: st.textOnBg,
+          padding: "2px 10px",
+          fontSize: 12,
+          fontWeight: 700,
+          marginRight: 6,
+        }}
+      >
+        {st.dot} {st.label}
+      </span>
+    );
+  }
+
+  function renderChannelEditor(o: OrderRow) {
+    if (editingChannelOrderId !== o.id) return null;
+    const lockedByReconcile = o.reconciled === true && !isOwner;
+    const targetStyle = CHANNEL_STYLES[editTargetChannel];
+    const channelChanged = o.channel !== editTargetChannel;
+
+    return (
+      <div
+        style={{
+          marginTop: 10,
+          marginBottom: 10,
+          borderRadius: 12,
+          border: `1.5px solid ${targetStyle.border}66`,
+          backgroundColor: "#FAF8F4",
+          padding: 12,
+        }}
+      >
+        <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 700, color: "#3A2A18" }}>
+          🔄 แก้ช่องทางของออเดอร์ #{o.id}
+        </p>
+
+        {lockedByReconcile ? (
+          <div>
+            <p style={{ margin: "0 0 8px", fontSize: 12, color: "#D62828", fontWeight: 600 }}>
+              ออเดอร์นี้กระทบยอดไปแล้ว กรุณาให้เจ้าของร้านเป็นผู้แก้ไขครับ
+            </p>
+            <button
+              type="button"
+              onClick={closeChannelEditor}
+              style={{
+                borderRadius: 9999,
+                border: "1px solid #3A2A1833",
+                backgroundColor: "#fff",
+                color: "#3A2A18",
+                padding: "6px 14px",
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              ปิด
+            </button>
+          </div>
+        ) : (
+          <>
+            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              {MANUAL_CHANNEL_LIST.map((ch) => {
+                const st = CHANNEL_STYLES[ch];
+                const selected = editTargetChannel === ch;
+                return (
+                  <button
+                    key={ch}
+                    type="button"
+                    onClick={() => {
+                      setEditTargetChannel(ch);
+                      setEditChannelConfirming(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      borderRadius: 10,
+                      padding: "8px 4px",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      border: selected ? `2px solid ${st.border}` : `1px solid ${st.border}55`,
+                      backgroundColor: selected ? st.bg : st.tint,
+                      color: selected ? st.textOnBg : st.textOnTint,
+                    }}
+                  >
+                    {selected ? `✓ ${st.label}` : `${st.dot} ${st.label}`}
+                  </button>
+                );
+              })}
+            </div>
+
+            <input
+              type="text"
+              value={editPlatformOrderNo}
+              onChange={(e) => {
+                setEditPlatformOrderNo(e.target.value);
+                setEditChannelConfirming(false);
+              }}
+              placeholder={
+                editTargetChannel === "store"
+                  ? "หมายเลขโต๊ะ/ชื่อลูกค้า (ไม่บังคับ)"
+                  : "เลขออเดอร์แพลตฟอร์ม (ไม่บังคับ)"
+              }
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                borderRadius: 8,
+                border: "1px solid #3A2A1833",
+                backgroundColor: "#fff",
+                padding: "8px 10px",
+                fontSize: 13,
+                marginBottom: 8,
+              }}
+            />
+
+            {o.reconciled === true && channelChanged && (
+              <p
+                style={{
+                  margin: "0 0 8px",
+                  borderRadius: 8,
+                  backgroundColor: "#FEF3C7",
+                  color: "#92400E",
+                  padding: "8px 10px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                ⚠️ บิลนี้เคยกระทบยอดไว้แล้ว (ค่าคอม {Number(o.fee ?? 0)} บ.) — ถ้าเปลี่ยนช่องทาง ระบบจะรีเซ็ตค่าคอมบิลนี้เป็น 0 เพื่อให้ไปจัดการต่อในหน้าเช็กยอดเดลิเวอรี่
+              </p>
+            )}
+
+            {editChannelConfirming && (
+              <p style={{ margin: "0 0 8px", fontSize: 12, fontWeight: 700, color: "#D62828" }}>
+                ยืนยันเปลี่ยนออเดอร์ #{o.id} เป็น {targetStyle.label} ใช่ไหม? กดปุ่มด้านล่างอีกครั้งเพื่อบันทึก
+              </p>
+            )}
+
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                disabled={editChannelSaving}
+                onClick={() => saveChannelChange(o)}
+                style={{
+                  flex: 1,
+                  borderRadius: 9999,
+                  backgroundColor: editChannelConfirming ? "#D62828" : targetStyle.bg,
+                  color: editChannelConfirming ? "#fff" : targetStyle.textOnBg,
+                  border: "none",
+                  padding: "9px 12px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  opacity: editChannelSaving ? 0.5 : 1,
+                }}
+              >
+                {editChannelSaving
+                  ? "กำลังบันทึก..."
+                  : editChannelConfirming
+                  ? `กดอีกครั้งเพื่อยืนยัน (${targetStyle.label})`
+                  : `บันทึกเป็น ${targetStyle.label}`}
+              </button>
+              <button
+                type="button"
+                disabled={editChannelSaving}
+                onClick={closeChannelEditor}
+                style={{
+                  borderRadius: 9999,
+                  border: "1px solid #3A2A1833",
+                  backgroundColor: "#fff",
+                  color: "#3A2A18",
+                  padding: "9px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                }}
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
   }
 
   const printTotal = printOrder ? orderTotal(printOrder) : 0;
@@ -561,6 +830,24 @@ export default function StaffPage() {
               </button>
             </div>
 
+            {channelNotice && (
+              <div
+                style={{
+                  marginBottom: 12,
+                  borderRadius: 12,
+                  padding: "10px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  backgroundColor: channelNotice.type === "success" ? "#E6F4EC" : "#FCEAEA",
+                  color: channelNotice.type === "success" ? "#0F6B3D" : "#D62828",
+                  border: `1.5px solid ${channelNotice.type === "success" ? "#0F6B3D55" : "#D6282855"}`,
+                }}
+              >
+                {channelNotice.type === "success" ? "✅ " : "⚠️ "}
+                {channelNotice.text}
+              </div>
+            )}
+
             {ordersView === "new" && (
               <>
                 {orders.length === 0 && (
@@ -579,11 +866,38 @@ export default function StaffPage() {
                     >
                       <div className="mb-2 flex items-start justify-between">
                         <div>
-                          <p className="font-semibold text-ink">ออเดอร์ #{o.id}</p>
+                          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 4, marginBottom: 4 }}>
+                            {renderChannelBadge(o)}
+                            <span className="font-semibold text-ink">ออเดอร์ #{o.id}</span>
+                          </div>
                           <p className="text-sm text-ink/60">{sourceLabel(o)}</p>
                           <p className="text-xs text-ink/40">{formatDateTime(o.created_at)}</p>
                         </div>
+                        {isManualEditableChannel(o.channel, o.order_type) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              editingChannelOrderId === o.id
+                                ? closeChannelEditor()
+                                : openChannelEditor(o)
+                            }
+                            style={{
+                              borderRadius: 9999,
+                              backgroundColor: "#3A2A1812",
+                              color: "#3A2A18",
+                              border: "1px solid #3A2A1822",
+                              padding: "5px 10px",
+                              fontSize: 12,
+                              fontWeight: 600,
+                              flexShrink: 0,
+                            }}
+                          >
+                            🔄 เปลี่ยนช่องทาง
+                          </button>
+                        )}
                       </div>
+
+                      {renderChannelEditor(o)}
 
                       <div className="mt-2 space-y-1 border-t border-forest/10 pt-2 text-sm">
                         {o.items.map((line: any, idx: number) => (
@@ -664,12 +978,40 @@ export default function StaffPage() {
                     <div key={o.id} className="rounded-xl border border-forest/15 bg-white p-4">
                       <div className="mb-2 flex items-start justify-between">
                         <div>
-                          <p className="font-semibold text-ink">ออเดอร์ #{o.id}</p>
+                          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 4, marginBottom: 4 }}>
+                            {renderChannelBadge(o)}
+                            <span className="font-semibold text-ink">ออเดอร์ #{o.id}</span>
+                          </div>
                           <p className="text-sm text-ink/60">{sourceLabel(o)}</p>
                           <p className="text-xs text-ink/40">{formatDateTime(o.created_at)}</p>
                         </div>
-                        <p className="font-semibold text-[#8B3A2B]">{(o.total_amount ?? orderTotal(o)).toFixed(0)} บาท</p>
+                        <div style={{ textAlign: "right", flexShrink: 0 }}>
+                          <p className="font-semibold text-[#8B3A2B]">{(o.total_amount ?? orderTotal(o)).toFixed(0)} บาท</p>
+                          {isManualEditableChannel(o.channel, o.order_type) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                editingChannelOrderId === o.id
+                                  ? closeChannelEditor()
+                                  : openChannelEditor(o)
+                              }
+                              style={{
+                                marginTop: 4,
+                                borderRadius: 9999,
+                                backgroundColor: "#3A2A1812",
+                                color: "#3A2A18",
+                                border: "1px solid #3A2A1822",
+                                padding: "5px 10px",
+                                fontSize: 12,
+                                fontWeight: 600,
+                              }}
+                            >
+                              🔄 เปลี่ยนช่องทาง
+                            </button>
+                          )}
+                        </div>
                       </div>
+                      {renderChannelEditor(o)}
                       <button
                         onClick={() => handleUnaccept(o.id)}
                         className="w-full rounded-full bg-red-700 px-3 py-2 text-xs font-medium text-white sm:text-sm"
