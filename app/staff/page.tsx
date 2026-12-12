@@ -68,13 +68,17 @@ function sourceLabel(o: OrderRow) {
 }
 
 // เฉพาะบิลปริ้น: รวมประเภทออเดอร์ + เลขออเดอร์ไว้บรรทัดเดียว ตามฟอร์แมตบิลที่ต้องการ
+function formatPrintOrderRef(platformOrderNo: string | null, id: number) {
+  const raw = (platformOrderNo ?? "").trim();
+  if (!raw) return `#${id}`;
+  return raw.startsWith("#") ? raw : `#${raw}`;
+}
+
 function printHeaderLabel(o: OrderRow) {
-  if (o.channel === "grab")
-    return `Grab / #${o.platform_order_no || o.id}`;
-  if (o.channel === "lineman")
-    return `LINE MAN / #${o.platform_order_no || o.id}`;
-  if (o.channel === "store")
-    return `หน้าร้าน / #${o.platform_order_no || o.id}`;
+  const ref = formatPrintOrderRef(o.platform_order_no, o.id);
+  if (o.channel === "grab") return `Grab / ${ref}`;
+  if (o.channel === "lineman") return `LINE MAN / ${ref}`;
+  if (o.channel === "store") return `หน้าร้าน / ${ref}`;
   if (o.order_type === "table") return `โต๊ะ ${o.table_number} / #${o.id}`;
   if (o.order_type === "takeaway") return `Take Away / #${o.id}`;
   return `#${o.id}`;

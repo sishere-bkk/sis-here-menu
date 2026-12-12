@@ -1,12 +1,29 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, MenuItem, OptionGroup } from "../lib/supabaseClient";
 import {
   CHANNEL_STYLES,
   MANUAL_CHANNEL_LIST,
+  getChannelStyle,
   type ManualChannel,
 } from "../lib/channels";
+import {
+  toBangkokIso,
+  type DeliveryChannel,
+  type DuplicateOrderMatch,
+  type ResolvedDeliveryOrder,
+} from "../lib/deliveryOrderParser";
+import { todayBangkok } from "../lib/slipParser";
+import DeliveryOrderOcrModal, {
+  formatBangkokDateTime,
+  formatOrderNoBadge,
+  orderStatusLabelTh,
+  prepareOrderImage,
+  type OcrDraft,
+  type OcrDraftItem,
+  type PreparedImage,
+} from "./DeliveryOrderOcrModal";
 
 type QuickPreset = {
   id: string;
@@ -91,6 +108,24 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
   } | null>(null);
   const [optionError, setOptionError] = useState("");
   const [customError, setCustomError] = useState("");
+
+  // --- ระบบอ่านออเดอร์เดลิเวอรี่จากภาพหน้าจอ (AI OCR 1-2 รูป) ---
+  const ocrInputRef = useRef<HTMLInputElement>(null);
+  const [ocrReading, setOcrReading] = useState(false);
+  const [ocrStatusText, setOcrStatusText] = useState("");
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [lastPreparedImages, setLastPreparedImages] = useState<PreparedImage[]>([]);
+  const [ocrDraft, setOcrDraft] = useState<OcrDraft | null>(null);
+  const [ocrSaving, setOcrSaving] = useState(false);
+  const [ocrModalError, setOcrModalError] = useState<string | null>(null);
+  const [ocrConfirmDuplicate, setOcrConfirmDuplicate] = useState(false);
+
+  // วันเวลาสั่งย้อนหลัง (กรณีนำข้อมูลจาก OCR มาแก้ต่อในหน้าคีย์ออเดอร์หลัก)
+  const [customOrderDate, setCustomOrderDate] = useState<string | null>(null);
+  const [customOrderTime, setCustomOrderTime] = useState<string | null>(null);
+  const [customBookingId, setCustomBookingId] = useState<string | null>(null);
+  const [customAutoAccept, setCustomAutoAccept] = useState(false);
+  const [manualDuplicates, setManualDuplicates] = useState<DuplicateOrderMatch[]>([]);
 
   useEffect(() => {
     async function load() {
@@ -320,7 +355,246 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
     setPickerOpen(false);
   }
 
-  async function submitOrder() {
+  async function runOcrRequest(prepared: PreparedImage[]) {
+    setOcrReading(true);
+    setOcrError(null);
+    setOcrModalError(null);
+    setOcrConfirmDuplicate(false);
+    setStatusBanner(null);
+    setOcrStatusText(
+      `กำลังอ่านออเดอร์จากภาพ (${prepared.length} รูป)...`
+    );
+
+    try {
+      const res = await fetch("/api/manual-order/parse-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ images: prepared }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setOcrError(
+          typeof data.error === "string" && data.error
+            ? data.error
+            : "อ่านภาพออเดอร์ไม่สำเร็จ ลองใหม่อีกครั้งครับ"
+        );
+        return;
+      }
+
+      const resolved = data.order as ResolvedDeliveryOrder | undefined;
+      if (!resolved) {
+        setOcrError("ไม่พบข้อมูลออเดอร์ในภาพ กรุณาลองเลือกภาพที่ชัดเจนขึ้นครับ");
+        return;
+      }
+
+      const today = todayBangkok();
+      const detectedChannel: DeliveryChannel = resolved.channel ?? "grab";
+      const draftItems: OcrDraftItem[] = (resolved.items ?? []).map((it, idx) => ({
+        id: `ocr-item-${Date.now()}-${idx}`,
+        menuId: it.menuId,
+        name: it.name,
+        rawName: it.rawName,
+        matched: it.matched,
+        qty: Math.max(1, it.qty || 1),
+        unitPrice: String(it.unitPrice ?? 0),
+        options: it.options ?? "",
+        note: it.note ?? "",
+      }));
+
+      setOcrDraft({
+        channel: detectedChannel,
+        channelWasUncertain: resolved.channel === null,
+        platformOrderNo: resolved.platformOrderNo ?? "",
+        bookingId: resolved.bookingId ?? null,
+        orderDate: resolved.orderDate || today,
+        orderTime: resolved.orderTime || "12:00",
+        dateWasDetected: Boolean(resolved.dateWasDetected),
+        dateWarning: resolved.dateWarning ?? null,
+        autoAccept: Boolean(resolved.orderDate && resolved.orderDate < today),
+        needsUtensils: resolved.needsUtensils !== false,
+        items: draftItems,
+        discount: resolved.discount > 0 ? String(resolved.discount) : "",
+        aiTotalAmount: resolved.aiTotalAmount ?? null,
+        amountMismatchWarning: resolved.amountMismatchWarning ?? null,
+        duplicates: Array.isArray(data.duplicates)
+          ? (data.duplicates as DuplicateOrderMatch[])
+          : [],
+        aiProvider: typeof data.aiProvider === "string" ? data.aiProvider : null,
+        imageCount: typeof data.imageCount === "number" ? data.imageCount : prepared.length,
+      });
+      setLastPreparedImages([]);
+    } catch {
+      setOcrError("เชื่อมต่อระบบอ่านภาพไม่สำเร็จ กรุณาลองใหม่อีกครั้งครับ");
+    } finally {
+      setOcrReading(false);
+      setOcrStatusText("");
+    }
+  }
+
+  async function handleOcrFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    // รีเซ็ต input เพื่อให้เลือกรูปเดิมซ้ำได้หากต้องการ
+    e.target.value = "";
+
+    if (files.length > 2) {
+      setOcrError(
+        `เลือกมา ${files.length} รูป — อัปโหลดได้สูงสุด 2 รูปต่อ 1 ออเดอร์ครับ (เช่น ท่อนบน + ท่อนล่างของบิลเดียวกัน)`
+      );
+      return;
+    }
+
+    setOcrReading(true);
+    setOcrError(null);
+    setOcrStatusText(`กำลังย่อขนาดรูป (${files.length} รูป)...`);
+
+    try {
+      const prepared = await Promise.all(files.map((f) => prepareOrderImage(f)));
+      setLastPreparedImages(prepared);
+      await runOcrRequest(prepared);
+    } catch {
+      setOcrReading(false);
+      setOcrStatusText("");
+      setOcrError("ย่อขนาดรูปไม่สำเร็จ กรุณาลองเลือกไฟล์รูปใหม่อีกครั้งครับ");
+    }
+  }
+
+  function applyOcrDraftToForm() {
+    if (!ocrDraft) return;
+    const validItems = ocrDraft.items.filter((it) => it.name.trim() !== "");
+    if (validItems.length === 0) {
+      setOcrModalError("กรุณามีอย่างน้อย 1 รายการอาหารที่มีชื่อเมนูก่อนนำไปใส่หน้าคีย์ครับ");
+      return;
+    }
+
+    const menuById = new Map<number, MenuItem>();
+    for (const m of menuItems) menuById.set(m.id, m);
+
+    const newLines: OrderLine[] = validItems.map((it, idx) => {
+      const matchedSource = it.menuId !== null ? menuById.get(it.menuId) : undefined;
+      const priceNum = Math.max(0, Number(it.unitPrice) || 0);
+      return {
+        key: `ocr-${Date.now()}-${idx}`,
+        name: it.name.trim(),
+        qty: Math.max(1, it.qty),
+        unitPrice: priceNum,
+        options: it.options.trim(),
+        note: it.note.trim(),
+        isCustom: it.menuId === null,
+        sourceItem: matchedSource,
+      };
+    });
+
+    const discNum = Math.max(0, Number(ocrDraft.discount) || 0);
+    setChannel(ocrDraft.channel);
+    setPlatformOrderNo(ocrDraft.platformOrderNo.trim());
+    setNeedsUtensils(ocrDraft.needsUtensils);
+    setAppliedDiscount(discNum);
+    setDiscountInput(discNum > 0 ? String(discNum) : "");
+    setLines(newLines);
+    setCustomOrderDate(ocrDraft.orderDate);
+    setCustomOrderTime(ocrDraft.orderTime);
+    setCustomBookingId(ocrDraft.bookingId);
+    setCustomAutoAccept(ocrDraft.autoAccept);
+    setManualDuplicates(ocrDraft.duplicates);
+    setOcrDraft(null);
+    setOcrModalError(null);
+    setOcrConfirmDuplicate(false);
+    setStatusBanner({
+      type: "success",
+      text: "นำข้อมูลจากภาพมาใส่หน้าคีย์ออเดอร์แล้ว ตรวจสอบหรือเพิ่มรายการแล้วกดบันทึกได้เลยครับ",
+    });
+  }
+
+  async function saveOcrDraftDirectly(allowDuplicate: boolean) {
+    if (!ocrDraft) return;
+    const validItems = ocrDraft.items.filter((it) => it.name.trim() !== "");
+    if (validItems.length === 0) {
+      setOcrModalError("ยังไม่มีรายการอาหาร กรุณาเพิ่มหรือระบุชื่อเมนูก่อนบันทึกครับ");
+      return;
+    }
+
+    // ถ้าตรวจพบออเดอร์ซ้ำ และยังไม่ได้กดยืนยันขั้นที่ 2 -> เปิดกล่องยืนยัน 2 ขั้นใน UI (ห้ามใช้ window.confirm)
+    if (ocrDraft.duplicates.length > 0 && !allowDuplicate) {
+      setOcrConfirmDuplicate(true);
+      setOcrModalError(null);
+      return;
+    }
+
+    const ocrSubtotal = validItems.reduce(
+      (sum, it) => sum + Math.max(1, it.qty) * Math.max(0, Number(it.unitPrice) || 0),
+      0
+    );
+    const ocrDiscount = Math.max(0, Number(ocrDraft.discount) || 0);
+    const createdAtIso = toBangkokIso(ocrDraft.orderDate, ocrDraft.orderTime);
+
+    setOcrSaving(true);
+    setOcrModalError(null);
+    const submittedChannelLabel = CHANNEL_STYLES[ocrDraft.channel].label;
+    const submittedAutoAccept = ocrDraft.autoAccept;
+
+    try {
+      const res = await fetch("/api/manual-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({
+          channel: ocrDraft.channel,
+          platformOrderNo: ocrDraft.platformOrderNo.trim() || null,
+          bookingId: ocrDraft.bookingId,
+          keyedBy: staffName || null,
+          needsUtensils: ocrDraft.needsUtensils,
+          discount: ocrDiscount,
+          createdAt: createdAtIso,
+          autoAccept: submittedAutoAccept,
+          allowDuplicate,
+          items: validItems.map((it) => ({
+            name: it.name.trim(),
+            qty: Math.max(1, it.qty),
+            unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+            options: it.options.trim(),
+            note: it.note.trim(),
+            isCustom: it.menuId === null,
+          })),
+          total: ocrSubtotal,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 409 && data.duplicate) {
+        const dupList = Array.isArray(data.duplicates)
+          ? (data.duplicates as DuplicateOrderMatch[])
+          : [];
+        setOcrDraft((prev) => (prev ? { ...prev, duplicates: dupList } : prev));
+        setOcrConfirmDuplicate(true);
+        return;
+      }
+
+      if (!res.ok) {
+        setOcrModalError("บันทึกไม่สำเร็จ: " + (data.error ?? "ไม่ทราบสาเหตุ"));
+        return;
+      }
+
+      setStatusBanner({
+        type: "success",
+        text: submittedAutoAccept
+          ? `บันทึกออเดอร์ย้อนหลังสำเร็จ #${data.orderId} (${submittedChannelLabel} · รับเงินแล้ว)`
+          : `บันทึกออเดอร์สำเร็จ #${data.orderId} (${submittedChannelLabel}) — ไปพิมพ์บิลได้ที่แท็บออเดอร์`,
+      });
+      setOcrDraft(null);
+      setOcrModalError(null);
+      setOcrConfirmDuplicate(false);
+    } catch {
+      setOcrModalError("บันทึกไม่สำเร็จ ลองใหม่อีกครั้งครับ");
+    } finally {
+      setOcrSaving(false);
+    }
+  }
+
+  async function submitOrder(allowDuplicate = false) {
     if (lines.length === 0) {
       setStatusBanner({ type: "error", text: "ยังไม่มีรายการในออเดอร์ครับ กรุณาเพิ่มรายการก่อน" });
       return;
@@ -328,16 +602,25 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
     setSubmitting(true);
     setStatusBanner(null);
     const submittedChannelLabel = CHANNEL_STYLES[channel].label;
+    const createdAtIso =
+      customOrderDate && customOrderTime
+        ? toBangkokIso(customOrderDate, customOrderTime)
+        : null;
     try {
       const res = await fetch("/api/manual-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        cache: "no-store",
         body: JSON.stringify({
           channel,
           platformOrderNo: platformOrderNo || null,
+          bookingId: customBookingId,
           keyedBy: staffName || null,
           needsUtensils: channel === "store" ? true : needsUtensils,
           discount: discountValue,
+          createdAt: createdAtIso,
+          autoAccept: customAutoAccept,
+          allowDuplicate,
           items: lines.map((l) => ({
             name: l.name,
             qty: l.qty,
@@ -350,6 +633,12 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
         })
       });
       const data = await res.json();
+      if (res.status === 409 && data.duplicate) {
+        setManualDuplicates(
+          Array.isArray(data.duplicates) ? (data.duplicates as DuplicateOrderMatch[]) : []
+        );
+        return;
+      }
       if (!res.ok) {
         setStatusBanner({
           type: "error",
@@ -359,13 +648,20 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
       }
       setStatusBanner({
         type: "success",
-        text: `บันทึกออเดอร์สำเร็จ #${data.orderId} (${submittedChannelLabel}) — ไปพิมพ์บิลได้ที่แท็บออเดอร์`
+        text: customAutoAccept
+          ? `บันทึกออเดอร์ย้อนหลังสำเร็จ #${data.orderId} (${submittedChannelLabel} · รับเงินแล้ว)`
+          : `บันทึกออเดอร์สำเร็จ #${data.orderId} (${submittedChannelLabel}) — ไปพิมพ์บิลได้ที่แท็บออเดอร์`
       });
       setLines([]);
       setPlatformOrderNo("");
       setNeedsUtensils(true);
       setDiscountInput("");
       setAppliedDiscount(0);
+      setCustomOrderDate(null);
+      setCustomOrderTime(null);
+      setCustomBookingId(null);
+      setCustomAutoAccept(false);
+      setManualDuplicates([]);
     } catch {
       setStatusBanner({ type: "error", text: "บันทึกไม่สำเร็จ ลองใหม่อีกครั้งครับ" });
     } finally {
@@ -377,7 +673,83 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
 
   return (
     <div style={{ paddingBottom: 40 }}>
-      {/* สีปุ่มช่องทางแยกขาดจากกันชัดเจน: Grab เขียวเข้ม / LINE MAN น้ำเงินสด / หน้าร้าน น้ำตาลเข้ม */}
+      {/* ปุ่มอ่านออเดอร์เดลิเวอรี่จากภาพหน้าจอ (ไม่ใส่ capture="environment" เพื่อให้เลือก 1-2 รูปจากอัลบั้มได้) */}
+      <input
+        ref={ocrInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleOcrFileChange}
+        style={{ display: "none" }}
+      />
+      <div style={{ marginBottom: 14 }}>
+        <button
+          type="button"
+          disabled={ocrReading}
+          onClick={() => {
+            setOcrError(null);
+            ocrInputRef.current?.click();
+          }}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            width: "100%",
+            boxSizing: "border-box",
+            borderRadius: 14,
+            padding: "12px 14px",
+            backgroundColor: "#FFF8EB",
+            border: "2px dashed #E8792F",
+            color: "#3A2A18",
+            cursor: ocrReading ? "not-allowed" : "pointer",
+            opacity: ocrReading ? 0.7 : 1,
+          }}
+        >
+          <span style={{ fontSize: 15, fontWeight: 800, color: "#B45309" }}>
+            {ocrReading ? "⏳ " + (ocrStatusText || "กำลังอ่านภาพออเดอร์...") : "📸 อ่านจากภาพออเดอร์"}
+          </span>
+          <span style={{ fontSize: 12, color: "#785A3A", marginTop: 2 }}>
+            เลือกภาพหน้าจอ Grab / LINE MAN ได้ 1–2 รูปต่อ 1 ออเดอร์
+          </span>
+        </button>
+
+        {ocrError && (
+          <div
+            style={{
+              marginTop: 8,
+              borderRadius: 12,
+              padding: "10px 12px",
+              backgroundColor: "#FCEAEA",
+              border: "1.5px solid #D6282855",
+              color: "#991B1B",
+              fontSize: 13,
+            }}
+          >
+            <p style={{ margin: 0, fontWeight: 600 }}>⚠️ {ocrError}</p>
+            {lastPreparedImages.length > 0 && !ocrReading && (
+              <button
+                type="button"
+                onClick={() => runOcrRequest(lastPreparedImages)}
+                style={{
+                  marginTop: 8,
+                  borderRadius: 9999,
+                  padding: "7px 14px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  backgroundColor: "#D62828",
+                  color: "#ffffff",
+                  border: "none",
+                }}
+              >
+                🔄 ลองอ่านรูปเดิมอีกครั้ง
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* สีปุ่มช่องทางแยกขาดจากกันชัดเจน: Grab เขียวเข้ม / LINE MAN เขียวสว่าง / หน้าร้าน น้ำตาลเข้ม */}
       <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 700, color: "#3A2A18" }}>
         เลือกช่องทางออเดอร์
       </p>
@@ -467,16 +839,19 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
       <input
         type="text"
         value={platformOrderNo}
-        onChange={(e) => setPlatformOrderNo(e.target.value)}
+        onChange={(e) => {
+          setPlatformOrderNo(e.target.value);
+          setManualDuplicates([]);
+        }}
         placeholder={
           channel === "store"
             ? "หมายเลขโต๊ะ/ชื่อลูกค้า (ไม่บังคับ)"
             : channel === "grab"
             ? "เลขออเดอร์ Grab (ไม่บังคับ) เช่น GF-123"
-            : "เลขออเดอร์ LINE MAN (ไม่บังคับ) เช่น LM-456"
+            : "เลขออเดอร์ LINE MAN (ไม่บังคับ) เช่น #2388"
         }
         style={{
-          marginBottom: 16,
+          marginBottom: customOrderDate ? 8 : 16,
           width: "100%",
           boxSizing: "border-box",
           borderRadius: 12,
@@ -486,6 +861,50 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
           backgroundColor: "#ffffff",
         }}
       />
+
+      {customOrderDate && customOrderTime && (
+        <div
+          style={{
+            marginBottom: 14,
+            borderRadius: 12,
+            padding: "8px 12px",
+            backgroundColor: "#FFF7ED",
+            border: "1.5px solid #FDBA74",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            fontSize: 12,
+            color: "#9A3412",
+          }}
+        >
+          <span>
+            🕒 วันเวลาจากภาพ: <strong>{customOrderDate} {customOrderTime} น.</strong>
+            {customAutoAccept ? " · รับเงินแล้วทันที" : ""}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setCustomOrderDate(null);
+              setCustomOrderTime(null);
+              setCustomBookingId(null);
+              setCustomAutoAccept(false);
+            }}
+            style={{
+              borderRadius: 8,
+              padding: "4px 8px",
+              fontSize: 11,
+              fontWeight: 700,
+              backgroundColor: "#ffffff",
+              border: "1px solid #FDBA74",
+              color: "#9A3412",
+              whiteSpace: "nowrap",
+            }}
+          >
+            ใช้เวลาปัจจุบัน
+          </button>
+        </div>
+      )}
 
       <p className="mb-2 text-sm font-semibold text-ink">รายการ ({lines.length})</p>
       {lines.length === 0 && (
@@ -633,7 +1052,7 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
         </div>
         <p style={{ margin: 0, fontSize: 12, color: activeChannelStyle.textOnTint }}>
           {lines.length} รายการ · รวม {total.toFixed(0)} บาท
-          {platformOrderNo.trim() ? ` · #${platformOrderNo.trim()}` : ""}
+          {platformOrderNo.trim() ? ` · ${formatOrderNoBadge(platformOrderNo)}` : ""}
           {channel !== "store"
             ? needsUtensils
               ? " · รับช้อนส้อม"
@@ -642,9 +1061,68 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
         </p>
       </div>
 
+      {manualDuplicates.length > 0 && (
+        <div
+          style={{
+            marginBottom: 12,
+            borderRadius: 14,
+            padding: "12px 14px",
+            backgroundColor: "#FEE2E2",
+            border: "2px solid #DC2626",
+            color: "#991B1B",
+          }}
+        >
+          <p style={{ margin: "0 0 6px", fontSize: 14, fontWeight: 800 }}>
+            ⚠️ พบเลขออเดอร์ซ้ำในระบบแล้ว!
+          </p>
+          {manualDuplicates.slice(0, 3).map((dup) => (
+            <p key={dup.id} style={{ margin: "0 0 4px", fontSize: 12 }}>
+              • ออเดอร์ #{dup.id} ({getChannelStyle(dup.channel).label}{" "}
+              {dup.platform_order_no ? formatOrderNoBadge(dup.platform_order_no) : ""}) ·{" "}
+              {formatBangkokDateTime(dup.created_at)} · ยอด{" "}
+              {Number(dup.total_amount ?? 0).toFixed(0)} บ. ({orderStatusLabelTh(dup.status)})
+            </p>
+          ))}
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => submitOrder(true)}
+              style={{
+                flex: 1,
+                borderRadius: 9999,
+                padding: "10px 12px",
+                fontSize: 13,
+                fontWeight: 700,
+                backgroundColor: "#DC2626",
+                color: "#ffffff",
+                border: "none",
+              }}
+            >
+              {submitting ? "กำลังบันทึก..." : "ยืนยันบันทึกซ้ำ"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setManualDuplicates([])}
+              style={{
+                borderRadius: 9999,
+                padding: "10px 14px",
+                fontSize: 13,
+                fontWeight: 700,
+                backgroundColor: "#ffffff",
+                color: "#991B1B",
+                border: "1.5px solid #DC2626",
+              }}
+            >
+              ยกเลิก
+            </button>
+          </div>
+        </div>
+      )}
+
       <button
         disabled={submitting}
-        onClick={submitOrder}
+        onClick={() => submitOrder(false)}
         style={{
           width: "100%",
           borderRadius: 9999,
@@ -910,6 +1388,27 @@ export default function ManualOrderTab({ staffName }: { staffName: string }) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* หน้าต่างตรวจทานและแก้ไขออเดอร์ที่อ่านจากภาพ (ไม่ปิดเมื่อกดฉากหลัง กันกดพลาด) */}
+      {ocrDraft && (
+        <DeliveryOrderOcrModal
+          draft={ocrDraft}
+          menuItems={menuItems}
+          getEffectiveName={getEffectiveName}
+          saving={ocrSaving}
+          modalError={ocrModalError}
+          confirmDuplicate={ocrConfirmDuplicate}
+          onChangeDraft={(updater) => setOcrDraft((prev) => (prev ? updater(prev) : prev))}
+          onCancelConfirmDuplicate={() => setOcrConfirmDuplicate(false)}
+          onClose={() => {
+            setOcrDraft(null);
+            setOcrModalError(null);
+            setOcrConfirmDuplicate(false);
+          }}
+          onApplyToForm={applyOcrDraftToForm}
+          onSaveDirectly={saveOcrDraftDirectly}
+        />
       )}
     </div>
   );
