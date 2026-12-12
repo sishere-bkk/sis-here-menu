@@ -15,6 +15,13 @@ const PUBLIC_API_PATHS = new Set([
 // หน้าเว็บเฉพาะเจ้าของร้าน
 const OWNER_ONLY_PAGE_PREFIXES = ["/staff/upload-image", "/test-order"];
 
+// API ที่อนุญาตให้พนักงานทั่วไปเรียกได้ (ต้องผ่าน staff_session + requireStaff)
+const STAFF_API_PREFIXES = [
+  "/api/manual-order", // รวม /api/manual-order/parse-image ด้วย
+  "/api/staff-orders",
+  "/api/stock",
+];
+
 // API เฉพาะเจ้าของร้าน (การเงิน, แดชบอร์ด, รายจ่าย, สลิป, อัปโหลดรูป, ส่งออกบัญชี)
 const OWNER_ONLY_API_PREFIXES = [
   "/api/accounting-export",
@@ -59,8 +66,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // ตรวจสิทธิ์เฉพาะเจ้าของร้าน
-  if (matchesPrefix(pathname, OWNER_ONLY_API_PREFIXES) && !isOwnerStaff(staffName)) {
+  // ตรวจสิทธิ์เฉพาะเจ้าของร้าน (รวม deny-by-default สำหรับ /api/* ที่ไม่ได้อยู่ในรายการพนักงาน)
+  if (
+    pathname.startsWith("/api/") &&
+    (matchesPrefix(pathname, OWNER_ONLY_API_PREFIXES) ||
+      !matchesPrefix(pathname, STAFF_API_PREFIXES)) &&
+    !isOwnerStaff(staffName)
+  ) {
     return NextResponse.json(
       { error: "สิทธิ์นี้สำหรับเจ้าของร้านเท่านั้น" },
       { status: 403, headers: NO_CACHE_HEADERS }
